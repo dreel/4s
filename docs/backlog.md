@@ -93,6 +93,18 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Follow-ups
 
+- (2026-12-05, RFC 0014 phase 1) live MIDI: notes from a device still play
+  and record at the next cell after the core thread forwards them, not by
+  their arrival time: the input callback ignores its timestamp
+  (`crates/daemon/src/midi.rs`, `connect`). Stamp arrival in the callback
+  and map it to the engine's session sample (a clock the audio thread
+  publishes), so a take is placed by when the key was hit, not by buffer
+  phase. Belongs with phase 3's `perf.event` stamping, which needs the same
+  mapping.
+- (2026-12-05, RFC 0014 phase 1) nothing in the daemon schedules timed
+  commands live yet (`EngineLink::timed` is dropped in `main.rs`); phase 3's
+  playout at `t + D` is its first user.
+
 - (2026-11-07, #60 review) assistant `rpc` path params: `PATH_PARAMS` in
   `ui/assistant/schema.cjs` lists the engine-host path params by hand (a
   test scans the schema's descriptions to catch new ones). Deny by default

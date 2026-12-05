@@ -5295,6 +5295,26 @@
               "null"
             ]
           },
+          "block_offset": {
+            "default": null,
+            "description": "Frames in the first block (default: a whole block), shifting where\nevery later block starts.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "block_size": {
+            "default": null,
+            "description": "Frames the engine is asked for at a time, as an audio device with\nthis buffer size would (default 1024, 1..8192). The audio is the\nsame at any size (RFC 0014); this is there to check that.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "from": {
             "default": null,
             "description": "Song tick to start from (default: the locate point).",

@@ -32,4 +32,15 @@ input: Array<RenderNote> | null,
  * Record `input` with these settings (`arm` is ignored) and return the
  * clip it would leave; the project is not changed.
  */
-record: RecordParams | null, };
+record: RecordParams | null, 
+/**
+ * Frames the engine is asked for at a time, as an audio device with
+ * this buffer size would (default 1024, 1..8192). The audio is the
+ * same at any size (RFC 0014); this is there to check that.
+ */
+block_size: number | null, 
+/**
+ * Frames in the first block (default: a whole block), shifting where
+ * every later block starts.
+ */
+block_offset: number | null, };

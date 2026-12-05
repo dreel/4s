@@ -153,7 +153,9 @@ fn run(args: Args) -> Result<()> {
             None => null_audio(None),
         }
     };
-    let fours_engine::EngineLink { commands, mut feedback, mut returns } = link;
+    // Nothing schedules timed commands live yet (RFC 0014 phase 3 will:
+    // remote notes at `t + D`); offline renders use them.
+    let fours_engine::EngineLink { commands, timed: _, mut feedback, mut returns } = link;
 
     // Must precede any other MIDI use so hotplugged devices are seen.
     midi::start_device_watcher();

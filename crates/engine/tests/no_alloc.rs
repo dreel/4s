@@ -4,7 +4,7 @@
 
 use fours_engine::{effect, modulator, ModRoute};
 use fours_engine::instrument::{self, MAX_BLOCK};
-use fours_engine::{Command, Engine, ParamTarget, Placement, RtEngine, params};
+use fours_engine::{Command, Engine, ParamTarget, Placement, RtEngine, Timed, params};
 use fours_protocol::{ClipEvent, DeviceType, InstrumentType, MAX_EVENTS, NoteStep, STEP_ON, Voice, drum_event, note_event};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -167,6 +167,25 @@ fn process_never_allocates() {
         let n = counted(|| rt.process(&mut out, 2));
         assert_eq!(n, 0, "round {round}: {n} heap operations playing live notes");
 
+        // Timed commands (RFC 0014) wait in the engine's queue and apply
+        // inside later blocks; an audition replaced by one comes back.
+        let now = rt.session_sample();
+        for (at, cmd) in [
+            (now + 100, Command::NoteOn { slot: 1, note: 47, velocity: 0.7, gate: false }),
+            (now + 100, Command::SetParam { target: ParamTarget::Instrument { slot: 1, index: 2 }, value: 0.4 }),
+            (now + 1700, Command::NoteOff { slot: 1, note: 47 }),
+            (now + 2500, Command::Preview { sample: Some(sample.clone()) }),
+            (now + 5000, Command::NoteOn { slot: 0, note: 38, velocity: 1.0, gate: false }),
+        ] {
+            assert!(link.timed.push(Timed { at, cmd }).is_ok());
+        }
+        let n = counted(|| {
+            for _ in 0..8 {
+                rt.process(&mut out, 2);
+            }
+        });
+        assert_eq!(n, 0, "round {round}: {n} heap operations applying timed commands");
+
         // Back to the arrangement (one track at once, one at the next bar), a
         // launch while playing, a range loop, and locating while playing.
         for c in [
@@ -222,8 +241,9 @@ fn process_never_allocates() {
         let n = counted(|| rt.process(&mut out, 2));
         assert_eq!(n, 0, "round {round}: {n} heap operations while removing");
         // The removed instruments and effects, and the stopped audition's
-        // sample, came back to be dropped here, off the audio thread.
-        assert_eq!(link.returns.slots(), 10);
+        // samples (the first one replaced by a timed audition), came back
+        // to be dropped here, off the audio thread.
+        assert_eq!(link.returns.slots(), 11);
         while let Ok(b) = link.returns.pop() {
             drop(b);
         }

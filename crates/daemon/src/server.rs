@@ -322,8 +322,14 @@ async fn render(core: &Shared, p: RenderParams, client: &str) -> Result<Value, R
     }
     let tail = p.tail.unwrap_or(0.0).clamp(0.0, 30.0);
     let sr = p.sample_rate.unwrap_or(48000).clamp(8000, 192000);
+    let size = p.block_size.unwrap_or(1024);
+    let first = p.block_offset.unwrap_or(0);
+    if !(1..=8192).contains(&size) || first > 8192 {
+        return Err(RpcError::invalid("block_size must be 1..8192 and block_offset 0..8192"));
+    }
+    let blocks = offline::Blocks { size: size as usize, first: first as usize };
     tokio::task::spawn_blocking(move || {
-        let r = offline::render_graph(&spec, sr, bars, tail, &input.notes);
+        let r = offline::render_graph(&spec, sr, bars, tail, &input.notes, blocks);
         let recorded = input.record.map(|rec| rec.clips(&r.feedback)).unwrap_or_default();
         let a = offline::analyze(&r.samples, sr);
         let (lp, lr) = offline::lane_level(&r.samples, 0);
