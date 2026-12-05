@@ -122,6 +122,11 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   their end (`offline.rs`), but not the `Live` feedback of an input note
   clamped to the render's end, so a take can hold a note that starts at
   the very end.
+- (2026-12-05, part 1 review) jam hashes: `replica_tick` sends no hash
+  while the replicated state has changed without a journal entry (none
+  known today: the transport stops only on request), so checks would pause
+  until the next edit. If the daemon ever changes it on its own (a song
+  end that stops), emit an op for it.
 - (2026-12-05, RFC 0014 phase 2) jam cost: while bridges follow, the
   authority builds the whole replicated doc after every journal entry to
   diff it (`Core::replica_entry`), and a bridge hashes it after every op.

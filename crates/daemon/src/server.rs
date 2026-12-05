@@ -101,14 +101,7 @@ async fn handle_connection(
     });
 
     let mut conn =
-        Conn {
-        id,
-        name: format!("client-{id}"),
-        local,
-        user: None,
-        authed: token.is_none(),
-        subscription: None,
-    };
+        Conn { id, name: format!("client-{id}"), local, user: None, authed: token.is_none(), subscription: None };
     while let Some(msg) = source.next().await {
         match msg {
             Ok(Message::Text(text)) => {

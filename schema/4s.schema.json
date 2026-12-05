@@ -3969,7 +3969,7 @@
               }
             ],
             "default": null,
-            "description": "What the client is: a daemon joining as a bridge says `bridge`\n(RFC 0014). Omitted for ordinary clients."
+            "description": "What the client is: a daemon joining as a bridge says `bridge`\n(RFC 0014). Omitted for ordinary clients. Informational: nothing\nis refused by it yet."
           },
           "seat": {
             "default": null,
@@ -5545,7 +5545,7 @@
             "type": "boolean"
           },
           "op": {
-            "description": "Unique per request from this bridge: a request sent again after a\nreconnect is run once.",
+            "description": "Unique among every bridge's requests (a bridge uses its own run's\nid plus a counter): the authority keeps answers by it alone, so a\nrequest sent again after a reconnect runs once.",
             "type": "string"
           },
           "origin": {

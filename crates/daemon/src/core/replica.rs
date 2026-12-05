@@ -132,7 +132,10 @@ impl Core {
         if r.role != Role::Authority || !r.replicating {
             return;
         }
-        // Notes only play (performance is phase 3).
+        // Notes only play (performance is phase 3): skipped without
+        // building the doc, which matters for a stream of notes. Notes a
+        // take records reach clips when the take is written, as an entry
+        // of its own.
         if matches!(entry.method.as_str(), "voice.note_on" | "voice.note_off" | "voice.trigger") {
             return;
         }
@@ -168,11 +171,7 @@ impl Core {
         if self.replica.role != Role::Authority {
             return Err(RpcError::failed("this daemon is a bridge: follow its authority instead"));
         }
-        if !self.replica.replicating {
-            self.replica.replicating = true;
-            self.replica.sent = self.replica_doc();
-            self.replica.seq = self.journal.seq();
-        }
+        self.replica_start();
         let r = &self.replica;
         let epoch = r.epoch.clone();
         let ops = match (p.epoch.as_deref(), p.since) {
@@ -192,6 +191,15 @@ impl Core {
             ),
         };
         Ok(ReplicaFollowResult { epoch, seq: self.replica.seq, hash, snapshot, ops: ops.unwrap_or_default() })
+    }
+
+    /// Start sending ops (the first follow or bridged request).
+    fn replica_start(&mut self) {
+        if !self.replica.replicating {
+            self.replica.replicating = true;
+            self.replica.sent = self.replica_doc();
+            self.replica.seq = self.journal.seq();
+        }
     }
 
     /// Every 2 s while bridges follow: the hash at the last op. Skipped
@@ -235,6 +243,7 @@ impl Core {
             if connection_level(req.kind()) {
                 return Err(RpcError::invalid(format!("'{method}' is not run for a bridge's client")));
             }
+            self.replica_start();
             self.bridged_hello(client, origin, user, p.seat.clone());
             self.replica.current_op = Some(p.op.clone());
             let r = self.handle(req, origin, client, Some(user));

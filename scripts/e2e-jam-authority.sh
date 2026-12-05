@@ -38,13 +38,13 @@ s play
 s locate 4
 s stop
 s metronome on
-check "the ops since a seq catch a bridge up: one per edit, none for a note" "6 ops" "$BIN" jam follow --epoch "$EPOCH" --since "$SEQ"
+check "the ops since a seq catch a bridge up: one per edit, none for a note" $'\n6 ops' "$BIN" jam follow --epoch "$EPOCH" --since "$SEQ"
 check "each with the keys it changed" "ann param.set" "$BIN" jam follow --epoch "$EPOCH" --since "$SEQ"
 check "transport and metronome travel too" "transport:locate" "$BIN" jam follow --epoch "$EPOCH" --since "$SEQ"
 check "an older epoch gets a snapshot" "snapshot:" "$BIN" jam follow --epoch old --since "$SEQ"
 check "so does a seq the authority no longer has" "snapshot:" "$BIN" jam follow --epoch "$EPOCH" --since 999999
 NOW=$("$BIN" --json jam | field seq)
-check "nothing new: no ops" "0 ops" "$BIN" jam follow --epoch "$EPOCH" --since "$NOW"
+check "nothing new: no ops" $'\n0 ops' "$BIN" jam follow --epoch "$EPOCH" --since "$NOW"
 check "the status hash is the follow's" "$("$BIN" --json jam | field hash)" "$BIN" jam follow --epoch "$EPOCH" --since "$NOW"
 
 # A bridge's request runs as its client and user, once per op id.
@@ -52,7 +52,7 @@ P='{"path":"drums.kick.tune","value":0.3}'
 FIRST=$(FOURS_USER=bob "$BIN" --json jam submit dup-1 param.set "$P")
 check "a bridge's request runs" '"value": 0.3' echo "$FIRST"
 check "sent again with its op id, it runs once" "$FIRST" env FOURS_USER=bob "$BIN" --json jam submit dup-1 param.set "$P"
-check "(one journal entry)" "1" sh -c "'$BIN' journal --limit 200 | grep -c drums.kick.tune"
+check "(one journal entry)" "one" sh -c "'$BIN' journal --limit 200 | grep -c drums.kick.tune | sed 's/^1$/one/'"
 check "journaled as its user, from the bridge's client (bridge/client)" "bob  cli/cli" "$BIN" journal --limit 3
 check "connection methods are not run for a bridge's client" "is not run for a bridge's client" "$BIN" jam submit x-1 daemon.info
 check "a bridged undo is that user's undo" '"user": "bob"' env FOURS_USER=bob "$BIN" --json jam submit undo-1 history.undo

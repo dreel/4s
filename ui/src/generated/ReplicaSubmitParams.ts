@@ -5,8 +5,9 @@
  */
 export type ReplicaSubmitParams = { 
 /**
- * Unique per request from this bridge: a request sent again after a
- * reconnect is run once.
+ * Unique among every bridge's requests (a bridge uses its own run's
+ * id plus a counter): the authority keeps answers by it alone, so a
+ * request sent again after a reconnect runs once.
  */
 op: string, 
 /**

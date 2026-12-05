@@ -39,7 +39,7 @@ and agents can drive and verify every part of it.
 - [Project format](docs/project-format.md) -- JSON bundle, versioning, migrations
 - [Engine](docs/engine.md) -- voices, sequencer, mixer, parameter list
 - [Lifecycle](docs/lifecycle.md) -- starting/stopping the daemon; app, dev, and remote modes
-- [Topology](docs/topology.md) -- engine/bridge roles, remote and collaborative setups
+- [Topology](docs/topology.md) -- authority/bridge roles, remote and collaborative setups
 - [Extending](docs/extending.md) -- recipes: drum voices, parameters, controllers, RPC/CLI/UI features
 - [Contributing](CONTRIBUTING.md) and [Gates](docs/gates.md) -- change classes, RFCs, and what every PR must prove
 - [RFCs](docs/rfcs/README.md) -- design records for big changes (optional during the build phase, RFC 0005)

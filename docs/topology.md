@@ -13,8 +13,9 @@ how daemons, clients, and controllers are arranged.
 
 `4sd` runs in one of two roles:
 
-- **Engine**: audio output, sequencer clock, synthesis, mixer, and the
-  authoritative state. Exactly one per session.
+- **Engine** (`Role::Authority` since RFC 0014): audio output, sequencer
+  clock, synthesis, mixer, and the authoritative state. Exactly one per
+  session.
 - **Bridge**: owns local devices (Livid Block, other MIDI gear) and proxies
   RPCs and events to/from an upstream engine. No audio.
 
