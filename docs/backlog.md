@@ -119,19 +119,15 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   poly's vibrato LFO and bend glide (`poly.rs`, `lfo_phase`, `bend`), and
   the 303's oscillator and filter (`tb303.rs`). Restart each from a fixed
   state on a fresh note, or derive it from session time like the LFOs.
-- (2026-12-05, RFC 0014 phase 1) free LFOs re-anchor their phase when
-  their rate changes (`modulator.rs`, `Lfo::anchor`); the anchor is engine
-  state, so the jam's snapshot must carry it (or rate changes must be
-  timed) for a joining replica's free LFOs to match. Phase 2's snapshot
-  does not yet: the anchor is a position on the authority's session clock,
-  which a bridge can map only after phase 3's clock sync. The same holds
-  for a device added live: `AddModulator` and its `SetParam`s
-  (`core/devices.rs`) can land in different cells, so its first advance
-  anchors at the default rate and the set rate re-anchors later.
-- (2026-12-05, #69 review) the synced LFOs' `beat_anchor` (`engine.rs`,
-  `modulate`) also moves when the tempo changes while stopped, so the
-  jam's snapshot must carry it too (with the free-LFO anchor above, in
-  phase 3).
+- (2026-12-05, RFC 0014 phase 3) jam LFOs: a snapshot carries the free
+  LFOs' anchors and the beat clock (`core/timing.rs`), but a free LFO's
+  rate change after that re-anchors on each replica when its op arrives,
+  not at one time, so their phases drift apart by the rate change times
+  the link's delay. Time rate changes like tempo changes (or carry the
+  anchor in the op). The same holds for a device added live: `AddModulator`
+  and its `SetParam`s (`core/devices.rs`) can land in different cells, so
+  its first advance anchors at the default rate and the set rate
+  re-anchors later.
 - (2026-12-05, #69 review) sample and hold: `held(k, cycle)`
   (`modulator.rs`) hashes only the LFO's index and the cycle, so two lfo
   devices with the same settings move in lockstep. Seed each modulator
@@ -147,7 +143,7 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   files still agrees (`core/replica.rs`, `hash_of`). Phase 5's blobs
   remove both. A sampler load from an upload is refused on a bridge.
 - (2026-12-05, RFC 0014 phase 2) jam snapshot: no held notes (phase 3
-  plays performance), and no LFO or beat-clock anchors (above).
+  plays performance).
 - (2026-12-05, RFC 0014 phase 2) jam MIDI: on a bridge, MIDI input that
   edits (mapped knobs, a Block's pads) is refused (`Core::bridge_route`):
   it is resolved against the bridge's seats, which are not the
@@ -159,10 +155,19 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   (undo labels in the app go stale; `history.get` is forwarded). An undo
   group open on a bridge's client ends when the link reconnects (its
   client on the authority belonged to the old connection).
-- (2026-12-05, RFC 0014 phase 2) jam transport: play and stop travel as
-  state (`transport:playing`), not at a time, so bridges start late by the
-  link's latency and a play while playing (a restart) does not reach them.
-  Phase 3's scheduled transport.
+- (2026-12-05, RFC 0014 phase 3) jam transport: launches (`clip.launch`,
+  `song.back`) are not timed: each replica switches at the next launch
+  boundary after the op arrives, so one that arrives within the link's
+  delay of a boundary switches a boundary later there. A song end that
+  stops the transport stops each replica's engine on its own, as before
+  (no op). A count-in recorded on the authority plays its clicks on
+  bridges only when the op arrives in time (a late bridge jumps in at the
+  song's bar lines).
+- (2026-12-05, RFC 0014 phase 3) jam clock: the clock estimate assumes the
+  link's two directions take as long; an asymmetric route (a slow uplink)
+  offsets it by half the difference, which no ping exchange can see.
+  Only a bridge's sequencer keeps the authority's beat; a bridge that is
+  stopped has its clock offset but nothing to slew.
 - (2026-12-05, RFC 0014 phase 2) jam link: a refused hello (bad token,
   another protocol version) is retried every 5 s like a network error;
   stop and report it in `4s jam` instead. No `wss://` yet (the RFC wants
@@ -200,11 +205,10 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   publishes), so a take is placed by when the key was hit, not by buffer
   phase. Belongs with phase 3's `perf.event` stamping, which needs the same
   mapping.
-- (2026-12-05, RFC 0014 phase 1) nothing in the daemon schedules timed
-  commands live yet (`EngineLink::timed` is dropped in `main.rs`); phase 3's
-  playout at `t + D` is its first user. When it sends commands that hand
-  objects back (removals, auditions), the core's in-flight return budget
-  must count them (`rt.rs`, `RtEngine::process`).
+- (2026-12-05, RFC 0014 phase 1) timed commands live: the jam's transport
+  and tempo (`core/timing.rs`, `send_at`) send none that hand objects
+  back. One that does (removals, auditions) must be counted in the core's
+  in-flight return budget (`rt.rs`, `RtEngine::process`).
 
 - (2026-11-07, #60 review) assistant `rpc` path params: `PATH_PARAMS` in
   `ui/assistant/schema.cjs` lists the engine-host path params by hand (a

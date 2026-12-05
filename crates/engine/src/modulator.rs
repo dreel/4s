@@ -28,6 +28,14 @@ pub trait Modulator: Send {
     fn advance(&mut self, frames: usize, ctx: &ModContext);
     /// Output `k` (0-based), -1..1.
     fn output(&self, k: usize) -> f32;
+    /// Where output `k`'s free-running phase is anchored to the session
+    /// clock, if it has one: `(from, cycles, hz)` (see `Lfo::anchor`). A
+    /// jam's snapshot carries it (RFC 0014).
+    fn anchor(&self, _k: usize) -> Option<(f64, f64, f64)> {
+        None
+    }
+    /// Anchor output `k` (a replica joining a jam).
+    fn set_anchor(&mut self, _k: usize, _anchor: (f64, f64, f64)) {}
 }
 
 /// LFOs in an `lfo` device.
@@ -104,8 +112,9 @@ struct Lfo {
     /// A free LFO's cycles (not wrapped) are `cycles + hz * (s - from) /
     /// sr` at session sample `s`: `(from, cycles, hz)`. It starts at 0 at
     /// session sample 0 and moves only when the rate changes, keeping the
-    /// phase continuous.
-    anchor: Option<(u64, f64, f64)>,
+    /// phase continuous. `from` may be before this engine's sample 0 (an
+    /// anchor a jam's authority set before this replica started).
+    anchor: Option<(f64, f64, f64)>,
     out: f32,
 }
 
@@ -159,11 +168,11 @@ impl Modulator for LfoBank {
             } else {
                 // 0.01 Hz .. 20 Hz.
                 let hz = 0.01 * 2000f64.powf(l.rate as f64);
-                let at = |(from, cycles, hz): (u64, f64, f64)| cycles + hz * ctx.session.saturating_sub(from) as f64 / ctx.sr as f64;
+                let at = |(from, cycles, hz): (f64, f64, f64)| cycles + hz * (ctx.session as f64 - from) / ctx.sr as f64;
                 let anchor = match l.anchor {
-                    Some(a) if a.2 != hz => (ctx.session, at(a), hz),
+                    Some(a) if a.2 != hz => (ctx.session as f64, at(a), hz),
                     Some(a) => a,
-                    None => (0, 0.0, hz),
+                    None => (0.0, 0.0, hz),
                 };
                 l.anchor = Some(anchor);
                 at(anchor)
@@ -175,6 +184,16 @@ impl Modulator for LfoBank {
 
     fn output(&self, k: usize) -> f32 {
         self.lfos.get(k).map_or(0.0, |l| l.out)
+    }
+
+    fn anchor(&self, k: usize) -> Option<(f64, f64, f64)> {
+        self.lfos.get(k).filter(|l| !l.sync).and_then(|l| l.anchor)
+    }
+
+    fn set_anchor(&mut self, k: usize, anchor: (f64, f64, f64)) {
+        if let Some(l) = self.lfos.get_mut(k) {
+            l.anchor = Some(anchor);
+        }
     }
 }
 

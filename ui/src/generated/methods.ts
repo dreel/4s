@@ -18,6 +18,8 @@ import type { ClipRefParams } from "./ClipRefParams";
 import type { ClipRemoveParams } from "./ClipRemoveParams";
 import type { ClipRenameParams } from "./ClipRenameParams";
 import type { ClipUpdateParams } from "./ClipUpdateParams";
+import type { ClockInfo } from "./ClockInfo";
+import type { ClockPingParams } from "./ClockPingParams";
 import type { ControllerModeParams } from "./ControllerModeParams";
 import type { ControllerState } from "./ControllerState";
 import type { DaemonInfo } from "./DaemonInfo";
@@ -40,6 +42,7 @@ import type { InstrumentInfo } from "./InstrumentInfo";
 import type { InstrumentListResult } from "./InstrumentListResult";
 import type { InstrumentRemoveParams } from "./InstrumentRemoveParams";
 import type { InstrumentTypesResult } from "./InstrumentTypesResult";
+import type { JamDelayParams } from "./JamDelayParams";
 import type { JournalGetParams } from "./JournalGetParams";
 import type { JournalGetResult } from "./JournalGetResult";
 import type { KnobParams } from "./KnobParams";
@@ -257,6 +260,8 @@ export interface Methods {
   "replica.submit": { params: ReplicaSubmitParams; result: ReplicaSubmitResult };
   "replica.ping": { params: ReplicaPingParams; result: Empty };
   "session.peers": { params: Empty; result: PeersResult };
+  "clock.ping": { params: ClockPingParams; result: ClockInfo };
+  "jam.delay": { params: JamDelayParams; result: ReplicaInfo };
 }
 
 export type MethodName = keyof Methods;
@@ -382,4 +387,6 @@ export const METHODS: MethodName[] = [
   "replica.submit",
   "replica.ping",
   "session.peers",
+  "clock.ping",
+  "jam.delay",
 ];

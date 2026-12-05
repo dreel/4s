@@ -92,6 +92,39 @@
   ],
   "event": {
     "$defs": {
+      "BeatGrid": {
+        "description": "The authority's beat clock (RFC 0014): the beat (since the song's tick\n0, counting on through loops) is `beat` at session time `from` and runs\nat `tempo`; while playing, the song tick at beat `b` is `b * PPQ +\nshift` (before any loop wraps it), and bar lines fall every bar from\nbeat `bar`.",
+        "properties": {
+          "bar": {
+            "format": "double",
+            "type": "number"
+          },
+          "beat": {
+            "format": "double",
+            "type": "number"
+          },
+          "from": {
+            "format": "double",
+            "type": "number"
+          },
+          "shift": {
+            "format": "double",
+            "type": "number"
+          },
+          "tempo": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "from",
+          "beat",
+          "tempo",
+          "shift",
+          "bar"
+        ],
+        "type": "object"
+      },
       "CcMap": {
         "description": "Bind one CC to one parameter, scaled over its range.",
         "properties": {
@@ -1996,6 +2029,18 @@
             "minimum": 0,
             "type": "integer"
           },
+          "timing": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ReplicaTiming"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "When a transport or tempo change in it takes effect, on the\nauthority's session clock, and the beat clock from then."
+          },
           "user": {
             "type": "string"
           }
@@ -2007,6 +2052,31 @@
           "origin",
           "method",
           "changes"
+        ],
+        "type": "object"
+      },
+      "ReplicaTiming": {
+        "description": "When an op's transport or tempo change takes effect.",
+        "properties": {
+          "at": {
+            "description": "On the authority's session clock, in seconds.",
+            "format": "double",
+            "type": "number"
+          },
+          "count_in": {
+            "default": 0,
+            "description": "Ticks of metronome before the song (a recording's count-in).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "grid": {
+            "$ref": "#/$defs/BeatGrid"
+          }
+        },
+        "required": [
+          "at",
+          "grid"
         ],
         "type": "object"
       },
@@ -3115,7 +3185,7 @@
     "type": "object"
   },
   "project_format_version": 8,
-  "protocol_version": 12,
+  "protocol_version": 13,
   "read_only_methods": [
     "session.hello",
     "state.get",
@@ -3158,7 +3228,8 @@
     "replica.follow",
     "replica.submit",
     "replica.ping",
-    "session.peers"
+    "session.peers",
+    "clock.ping"
   ],
   "request": {
     "$defs": {
@@ -3723,6 +3794,20 @@
         },
         "type": "object"
       },
+      "ClockPingParams": {
+        "properties": {
+          "sent": {
+            "default": null,
+            "description": "The caller's own clock when it sent this (seconds), echoed back: a\nbridge's link times the exchange with it.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ControllerModeParams": {
         "properties": {
           "base_note": {
@@ -4098,6 +4183,19 @@
             "type": "string"
           }
         ]
+      },
+      "JamDelayParams": {
+        "properties": {
+          "ms": {
+            "description": "The playout delay, in ms (0..500).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ms"
+        ],
+        "type": "object"
       },
       "JournalGetParams": {
         "properties": {
@@ -8604,6 +8702,40 @@
           },
           "params": {
             "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "This daemon's session clock; on a bridge, its estimate of the\nauthority's (offset, RTT) and how it keeps the beat. A bridge's\nlink calls it on the authority with `sent` to time the exchange.",
+        "properties": {
+          "method": {
+            "const": "clock.ping",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/ClockPingParams"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set the jam's playout delay `D`, an edit of the authority's.",
+        "properties": {
+          "method": {
+            "const": "jam.delay",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/JamDelayParams"
           }
         },
         "required": [

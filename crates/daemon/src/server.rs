@@ -23,6 +23,7 @@ pub struct Daemon {
     pub started: std::time::Instant,
     /// The jam: a bridge's link, an authority's bridges (RFC 0014).
     pub jam: Arc<Jam>,
+    pub clock: Arc<crate::clock::SessionClock>,
 }
 
 /// How often an authority sends bridges its hash.
@@ -49,7 +50,8 @@ pub async fn serve(
             }
         });
     }
-    let daemon = Arc::new(Daemon { info, shutdown, started: std::time::Instant::now(), jam });
+    let clock = core.lock().unwrap().session_clock();
+    let daemon = Arc::new(Daemon { info, shutdown, started: std::time::Instant::now(), jam, clock });
     loop {
         let (stream, addr) = match listener.accept().await {
             Ok(x) => x,
@@ -244,6 +246,11 @@ async fn handle_text(
                 None => c.replica_submit(p, &client, &origin),
             };
             Ok(serde_json::to_value(r).unwrap())
+        }
+        Request::ClockPing(p) => {
+            // Stamped before taking the core lock, which may be busy.
+            let now = daemon.clock.now();
+            Ok(serde_json::to_value(core.lock().unwrap().clock_info(p.sent, now)).unwrap())
         }
         Request::ReplicaPing(p) => {
             daemon.jam.peer_rtt(conn.id, p.rtt_ms);

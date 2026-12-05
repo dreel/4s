@@ -205,9 +205,11 @@ Implemented:
   `role: "bridge"` (not enforced yet). Bridges use `replica.follow`, `replica.submit`, and
   `replica.ping` on the authority, and receive `replica_op` and
   `replica_hash` events; see the RFC's "Phase 2 as built".
-
-Not yet implemented: engine-clock offset estimation (ping exchange) for
-bridges (RFC 0014 phase 3).
+  `clock.ping` (`4s clock`) gives a daemon's session clock, and a bridge's
+  link calls it on the authority with `sent` to estimate its offset; ops
+  that change the transport or tempo carry `timing` (when, on the
+  authority's clock), and `jam.delay` sets the playout delay; see "Phase 3
+  as built".
 
 ## Alternatives considered
 

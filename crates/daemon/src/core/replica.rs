@@ -32,7 +32,7 @@ pub(crate) struct Replica {
     /// This authority's run: ops from another do not follow on.
     epoch: String,
     /// Bridges have followed: every journal entry is diffed and sent.
-    replicating: bool,
+    pub replicating: bool,
     /// The replicated state as of the last op sent.
     sent: Doc,
     /// The last op's seq: sent (authority) or applied (bridge).
@@ -142,6 +142,9 @@ impl Core {
         if self.locate != 0 {
             d.insert("transport:locate".into(), json!(self.locate));
         }
+        if self.timing.delay != timing::DEFAULT_DELAY {
+            d.insert("jam:delay".into(), json!(self.timing.delay * 1000.0));
+        }
         d
     }
 
@@ -159,6 +162,7 @@ impl Core {
             resyncs: r.resyncs,
             peers: 0,
             error: None,
+            delay_ms: self.timing.delay * 1000.0,
         }
     }
 
@@ -171,6 +175,7 @@ impl Core {
 
     /// After a journal entry: send what it changed to the bridges.
     pub(super) fn replica_entry(&mut self, entry: &JournalEntry, origin: &str) {
+        let timing = self.take_op_timing();
         let r = &self.replica;
         if r.role != Role::Authority || !r.replicating {
             return;
@@ -185,7 +190,8 @@ impl Core {
         let fresh = matches!(entry.method.as_str(), "project.new" | "project.load" | "project.import") && entry.error.is_none();
         let now = self.replica_doc();
         let changes = if fresh { Vec::new() } else { journal::diff(&self.replica.sent, &now) };
-        if changes.is_empty() && !fresh {
+        // A timed change goes even with no keys (a restart while playing).
+        if changes.is_empty() && !fresh && timing.is_none() {
             return;
         }
         let op = ReplicaOp {
@@ -197,6 +203,7 @@ impl Core {
             method: entry.method.clone(),
             changes,
             resync: fresh,
+            timing,
         };
         self.replica.sent = now;
         self.replica.seq = entry.seq;
@@ -229,7 +236,13 @@ impl Core {
         let (snapshot, hash) = match ops {
             Some(_) => (None, hash_of(&self.replica.sent)),
             None => (
-                Some(ReplicaSnapshot { project: self.to_project_file(), playing: self.playing, locate: self.locate, peers }),
+                Some(ReplicaSnapshot {
+                    project: self.to_project_file(),
+                    playing: self.playing,
+                    locate: self.locate,
+                    clock: Some(self.replica_clock()),
+                    peers,
+                }),
                 hash_of(&now),
             ),
         };
@@ -368,6 +381,7 @@ impl Core {
         if self.take.is_some() {
             return Err(RpcError::failed("a take is recording: stop it first"));
         }
+        self.clock_reset();
         let r = &mut self.replica;
         r.role = Role::Bridge;
         r.seq = 0;
@@ -385,6 +399,7 @@ impl Core {
     /// Leave a jam: back to the authority of the state it has, in a run of
     /// its own.
     pub fn replica_become_authority(&mut self) {
+        self.clock_reset();
         let r = &mut self.replica;
         r.role = Role::Authority;
         r.epoch = new_epoch();
@@ -473,20 +488,15 @@ impl Core {
             }
             Err(e) => tracing::error!("jam snapshot did not apply: {}", e.message),
         }
-        if snap.locate != 0 {
+        if snap.locate != self.locate {
             self.send(Command::Locate { tick: snap.locate });
             self.locate = snap.locate;
             self.emit(origin, Event::Located { tick: snap.locate });
         }
-        match (snap.playing, self.playing) {
-            (true, false) => {
-                self.play(origin);
-            }
-            (false, true) => {
-                self.stop(origin);
-            }
-            _ => {}
+        if let Some(c) = &snap.clock {
+            self.timing.delay = c.delay_ms / 1000.0;
         }
+        self.bridge_snapshot_clock(snap.clock, snap.playing, origin);
         for u in self.history.clear() {
             self.emit_history(&u, origin);
         }
@@ -538,34 +548,36 @@ impl Core {
             return false;
         }
         let before = self.doc();
-        let (mut playing, mut locate) = (None, None);
+        let (mut playing, mut locate, mut tempo) = (None, None, false);
         let mut sets = Vec::new();
         for c in &op.changes {
             match c.key.as_str() {
                 "transport:playing" => playing = c.after.as_bool(),
                 "transport:locate" => locate = Some(c.after.as_u64().unwrap_or(0) as u32),
-                _ => sets.push((c.key.clone(), c.after.clone())),
+                "jam:delay" => self.timing.delay = c.after.as_f64().map_or(timing::DEFAULT_DELAY, |ms| ms / 1000.0),
+                k => {
+                    tempo |= k == "param:transport.tempo";
+                    sets.push((c.key.clone(), c.after.clone()));
+                }
             }
+        }
+        // A play while playing restarts: its op has the time and no keys.
+        if playing.is_none() && self.playing && op.timing.is_some() && matches!(op.method.as_str(), "transport.play" | "transport.record") {
+            playing = Some(true);
+        }
+        if let Some(t) = op.timing {
+            self.timing_from_op(&t, tempo);
         }
         match self.apply_sets(&sets, origin) {
             Ok(skipped) if !skipped.is_empty() => tracing::warn!("jam op {}: could not set {}", op.seq, skipped.join(", ")),
             Ok(_) => {}
             Err(e) => tracing::warn!("jam op {}: {}", op.seq, e.message),
         }
-        if let Some(t) = locate {
-            self.send(Command::Locate { tick: t });
-            self.locate = t;
-            self.emit(origin, Event::Located { tick: t });
+        self.timing_applied();
+        if playing == Some(false) && !self.playing {
+            playing = None;
         }
-        match playing {
-            Some(true) => {
-                self.play(origin);
-            }
-            Some(false) if self.playing => {
-                self.stop(origin);
-            }
-            _ => {}
-        }
+        self.bridge_transport(op.timing, playing, locate, origin);
         let changes = journal::diff(&before, &self.doc());
         if !changes.is_empty() {
             self.mark_dirty(origin);

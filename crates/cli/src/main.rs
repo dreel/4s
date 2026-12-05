@@ -437,6 +437,9 @@ enum Cmd {
     },
     /// The bridges in this jam: who, where their clients sit, and RTT.
     Peers,
+    /// This daemon's session clock (RFC 0014); on a bridge, the
+    /// authority's clock as it estimates it and how it keeps the beat.
+    Clock,
     /// Call any RPC method with JSON params.
     Call { method: String, params: Option<String> },
     /// List all RPC methods.
@@ -836,6 +839,13 @@ enum JamCmd {
     /// Debugging: a bridge's keepalive.
     #[command(hide = true)]
     Ping,
+    /// The jam's playout delay D: how far ahead the authority schedules
+    /// transport changes, and how late others hear a player's live notes.
+    /// With no value, show it.
+    Delay {
+        /// e.g. `40ms` or `40`.
+        ms: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -2097,8 +2107,11 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
                 })
             }
             Some(JamCmd::Ping) => Request::ReplicaPing(ReplicaPingParams::default()),
+            Some(JamCmd::Delay { ms: None }) => Request::ReplicaStatus(e),
+            Some(JamCmd::Delay { ms: Some(ms) }) => Request::JamDelay(JamDelayParams { ms: parse_ms(ms)? }),
         }],
         Cmd::Peers => vec![Request::SessionPeers(e)],
+        Cmd::Clock => vec![Request::ClockPing(ClockPingParams::default())],
         Cmd::Call { method, params } => {
             let p = params.as_deref().map(serde_json::from_str::<Value>).transpose()?;
             vec![parse_request(method, p).map_err(|e| anyhow!(e))?]
@@ -2627,6 +2640,41 @@ fn print_history(h: &HistoryInfo) {
     }
 }
 
+fn print_clock(c: &ClockInfo) {
+    let role = match c.role {
+        Role::Authority => "authority",
+        Role::Bridge => "bridge",
+    };
+    println!("{role}  session {:.3} s at {} Hz", c.now, c.sample_rate);
+    if c.role == Role::Bridge {
+        match (c.offset_ms, c.rtt_ms) {
+            (Some(o), Some(r)) => println!("authority {o:+.3} ms  rtt {r:.2} ms  ({} exchanges)", c.exchanges),
+            _ => println!("authority clock not estimated yet"),
+        }
+        let phase = c.phase_ms.map(|p| format!("{p:+.3} ms")).unwrap_or_else(|| "-".into());
+        println!("beat phase {phase}  rate {:+.0} ppm  jumps {}", c.rate_ppm, c.relocations);
+    }
+    if let Some(s) = c.started {
+        match c.started_authority.filter(|_| c.role == Role::Bridge) {
+            Some(a) => println!("started at {s:.4} s (the authority's {a:.4} s)"),
+            None => println!("started at {s:.4} s"),
+        }
+    }
+}
+
+/// `40ms`, `40 ms`, `40`, or `0.04s`, in ms.
+fn parse_ms(s: &str) -> Result<f64> {
+    let t = s.trim();
+    let (n, scale) = if let Some(n) = t.strip_suffix("ms") {
+        (n, 1.0)
+    } else if let Some(n) = t.strip_suffix('s') {
+        (n, 1000.0)
+    } else {
+        (t, 1.0)
+    };
+    n.trim().parse::<f64>().map(|v| v * scale).map_err(|_| anyhow!("'{s}' is not a time (e.g. 40ms)"))
+}
+
 fn print_jam(i: &ReplicaInfo) {
     match (i.role, &i.url) {
         (Role::Bridge, Some(url)) => println!(
@@ -2649,6 +2697,7 @@ fn print_jam(i: &ReplicaInfo) {
     if i.role == Role::Bridge {
         println!("pending {}  resyncs {}", i.pending, i.resyncs);
     }
+    println!("delay {} ms", i.delay_ms);
 }
 
 fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
@@ -2848,13 +2897,26 @@ fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
             let r: ReplicaFollowResult = serde_json::from_value(last)?;
             println!("epoch {}  seq {}  hash {}", r.epoch, r.seq, r.hash);
             match &r.snapshot {
-                Some(s) => println!(
-                    "snapshot: {} instruments, {} channels, {}, locate {}",
-                    s.project.instruments.len(),
-                    s.project.channels.len(),
-                    if s.playing { "playing" } else { "stopped" },
-                    s.locate
-                ),
+                Some(s) => {
+                    println!(
+                        "snapshot: {} instruments, {} channels, {}, locate {}",
+                        s.project.instruments.len(),
+                        s.project.channels.len(),
+                        if s.playing { "playing" } else { "stopped" },
+                        s.locate
+                    );
+                    if let Some(c) = &s.clock {
+                        let g = &c.grid;
+                        println!(
+                            "clock: beat {:.3} at {:.4} s, {} bpm; {} free lfo anchor(s); delay {} ms",
+                            g.beat,
+                            g.from,
+                            g.tempo,
+                            c.lfos.len(),
+                            c.delay_ms
+                        );
+                    }
+                }
                 None => println!("{} ops", r.ops.len()),
             }
             for op in &r.ops {
@@ -2863,6 +2925,11 @@ fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
             }
         }
         Cmd::Jam { cmd: Some(JamCmd::Submit { .. } | JamCmd::Ping) } => println!("{}", serde_json::to_string_pretty(&last)?),
+        Cmd::Jam { cmd: Some(JamCmd::Delay { .. }) } => {
+            let i: ReplicaInfo = serde_json::from_value(last)?;
+            println!("delay {} ms", i.delay_ms);
+        }
+        Cmd::Clock => print_clock(&serde_json::from_value(last)?),
         Cmd::Jam { .. } => print_jam(&serde_json::from_value(last)?),
         Cmd::Peers => {
             let r: PeersResult = serde_json::from_value(last)?;
@@ -3471,7 +3538,7 @@ mod tests {
             "metronome on", "render --record --input 0.5:C2",
             "midi models", "midi layout mpk --apply",
             "jam", "jam join ws://127.0.0.1:4440", "jam leave", "jam resync", "jam follow --since 3",
-            "jam submit op1 state.get", "jam ping", "peers",
+            "jam submit op1 state.get", "jam ping", "peers", "clock", "jam delay 40ms",
         ];
         let mut covered: BTreeSet<&str> = commands.iter().flat_map(|c| methods_for(c)).collect();
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/fixtures/project-v2.json");

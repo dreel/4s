@@ -179,6 +179,58 @@ pub struct ReplicaInfo {
     pub peers: u32,
     /// Why a bridge's link last failed, while it retries.
     pub error: Option<String>,
+    /// The jam's playout delay `D` (`jam.delay`), in ms: how far ahead the
+    /// authority schedules transport changes, and how late other replicas
+    /// play a player's live events.
+    pub delay_ms: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct JamDelayParams {
+    /// The playout delay, in ms (0..500).
+    pub ms: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ClockPingParams {
+    /// The caller's own clock when it sent this (seconds), echoed back: a
+    /// bridge's link times the exchange with it.
+    #[serde(default)]
+    pub sent: Option<f64>,
+}
+
+/// This daemon's session clock (RFC 0014), and on a bridge, its estimate
+/// of the authority's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ClockInfo {
+    /// `sent`, echoed.
+    pub sent: Option<f64>,
+    /// This daemon's session time when it answered, in seconds (its
+    /// engine's sample clock).
+    pub now: f64,
+    pub sample_rate: u32,
+    /// The Unix time of session time 0, by this machine's clock.
+    pub epoch_unix: f64,
+    pub role: Role,
+    /// A bridge: the authority's session time minus its own, in ms, from
+    /// the best `clock.ping` exchanges of the last minute.
+    pub offset_ms: Option<f64>,
+    /// The round trip of the best exchange, in ms.
+    pub rtt_ms: Option<f64>,
+    /// Exchanges in the estimate.
+    pub exchanges: u32,
+    /// How much faster than its sample clock a bridge runs its sequencer
+    /// to stay on the authority's beat, in ppm (at most 500).
+    pub rate_ppm: f64,
+    /// A bridge's last beat phase error, in ms (late is positive).
+    pub phase_ms: Option<f64>,
+    /// Times a bridge jumped to the authority's beat instead of slewing
+    /// (joining while playing, or an error over 50 ms).
+    pub relocations: u32,
+    /// When the transport last started, in this daemon's session time,
+    /// and in the authority's (the same on an authority).
+    pub started: Option<f64>,
+    pub started_authority: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -215,6 +267,10 @@ pub struct ReplicaSnapshot {
     pub playing: bool,
     /// Where play starts from (`transport.locate`).
     pub locate: u32,
+    /// The authority's beat clock and free LFO phases, on its session
+    /// clock.
+    #[serde(default)]
+    pub clock: Option<ReplicaClock>,
     /// The bridges following the authority.
     pub peers: Vec<Peer>,
 }
@@ -1807,6 +1863,12 @@ api! {
     ReplicaPing = "replica.ping" (ReplicaPingParams) -> Empty;
     /// The bridges in this jam: who, where they sit, and their RTT.
     SessionPeers = "session.peers" (Empty) -> PeersResult;
+    /// This daemon's session clock; on a bridge, its estimate of the
+    /// authority's (offset, RTT) and how it keeps the beat. A bridge's
+    /// link calls it on the authority with `sent` to time the exchange.
+    ClockPing = "clock.ping" (ClockPingParams) -> ClockInfo;
+    /// Set the jam's playout delay `D`, an edit of the authority's.
+    JamDelay = "jam.delay" (JamDelayParams) -> ReplicaInfo;
 }
 
 /// Build a `Request` from a method name and JSON params (missing/null params
@@ -1842,7 +1904,7 @@ impl Method {
             // (journaled when it runs), so this list is no allow-list for
             // it (the assistant refuses `replica.*`).
             | ReplicaStatus | ReplicaJoin | ReplicaLeave | ReplicaResync | ReplicaFollow | ReplicaSubmit
-            | ReplicaPing | SessionPeers | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop => true,
+            | ReplicaPing | SessionPeers | ClockPing | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop => true,
             ParamSet | TransportPlay | TransportStop | TransportRecord | TransportLocate | ClipNew
             | ClipDuplicate | ClipRename | ClipDelete | ClipSelect | ClipLaunch | SongPlace | SongRemove
             | SongMove | SongBack
@@ -1855,7 +1917,7 @@ impl Method {
             | ProjectSave | ProjectLoad | ProjectImport | MidiRename | MidiSetSeat | MidiInput
             | SeatClaim | SeatCreate | SeatLeave | SeatRemove | SeatFocus | SeatPage | SeatBind
             | SeatUnbind | SeatMapCc | SeatUnmapCc | SeatLearnCc | SeatFollowKnobs | ClipSet | ClipAdd
-            | ClipRemove | ClipUpdate | ClipLength | ClipClear | ClipQuantize | ClipLaneSet | ClipLaneRemove | SeatApplyLayout | StepSet | DeviceAdd | DeviceRemove | DeviceMove | ModRoute | ModUnroute | SamplerLoad | SamplerClear => false,
+            | ClipRemove | ClipUpdate | ClipLength | ClipClear | ClipQuantize | ClipLaneSet | ClipLaneRemove | SeatApplyLayout | StepSet | DeviceAdd | DeviceRemove | DeviceMove | ModRoute | ModUnroute | SamplerLoad | SamplerClear | JamDelay => false,
         }
     }
 
@@ -1902,6 +1964,8 @@ impl Method {
                 | ReplicaSubmit
                 | ReplicaPing
                 | SessionPeers
+                | ClockPing
+                | JamDelay
         )
     }
 }

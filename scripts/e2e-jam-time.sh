@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Jamming, phase 3 (RFC 0014): time. An authority and two bridges on
+# localhost (one behind a simulated 30 ms link), headless, driven through
+# the CLI. On one machine every daemon's session clock can be put on the
+# system clock (`4s clock`'s epoch_unix), which is the truth the bridges'
+# estimates and starts are checked against.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+command -v cargo >/dev/null || export PATH="$HOME/.cargo/bin:$PATH"
+cargo build -q -p fours-daemon -p fours-cli
+
+BIN=target/debug/4s
+TMP=$(mktemp -d)
+unset FOURS_URL FOURS_DATA_DIR FOURS_TOKEN FOURS_JOIN_TOKEN
+who() { case $1 in a) echo ann ;; b) echo bob ;; c) echo cat ;; esac; }
+on() { # on <a|b|c> <4s args...>
+  local d=$1; shift
+  FOURS_DATA_DIR="$TMP/$d" FOURS_USER="$(who "$d")" "$BIN" "$@"
+}
+s() { on "$@" >/dev/null; }
+trap 'for d in a b c; do on $d daemon stop --force >/dev/null 2>&1 || true; done; rm -rf "$TMP"' EXIT
+pass=0
+check() { # check <description> <expected substring> <command...>
+  local desc=$1 want=$2; shift 2
+  local got; got=$("$@" 2>&1) || true
+  if [[ "$got" == *"$want"* ]]; then pass=$((pass + 1)); echo "ok   $desc ($got)";
+  else echo "FAIL $desc"; echo "  wanted: $want"; echo "  got: $got"; exit 1; fi
+}
+start() { # start <daemon> [4sd options...]
+  local d=$1; shift
+  on "$d" daemon start --no-audio --no-midi --listen 127.0.0.1:0 "$@" >/dev/null
+}
+
+# Python over the daemons' `4s --json clock` (and `jam`), with helpers.
+py() { # py <script> <daemons...>: `clock(d)`, `jam(d)`, `wall(d)`, `wait(pred)`
+  local script=$1; shift
+  python3 - "$BIN" "$TMP" "$@" <<EOF
+import json, os, subprocess, sys, time
+bin, tmp, *ds = sys.argv[1:]
+who = {"a": "ann", "b": "bob", "c": "cat"}
+def run(d, *args):
+    env = dict(os.environ, FOURS_DATA_DIR=f"{tmp}/{d}", FOURS_USER=who[d])
+    return json.loads(subprocess.check_output([bin, "--json", *args], env=env))
+def clock(d): return run(d, "clock")
+def jam(d): return run(d, "jam")
+def wall(d):
+    c = clock(d)
+    return c["epoch_unix"] + c["started"] if c["started"] is not None else None
+def wait(pred, secs=20):
+    end = time.time() + secs
+    while time.time() < end:
+        if pred(): return True
+        time.sleep(0.2)
+    return False
+$script
+EOF
+}
+
+# |estimated offset - true offset| for each bridge, in ms (after enough
+# exchanges for the estimate).
+offset_errors() {
+  py '
+wait(lambda: all(clock(d)["exchanges"] >= 10 for d in ds[1:]), 30)
+a = clock("a")["epoch_unix"]
+out = []
+for d in ds[1:]:
+    c = clock(d)
+    err = abs(c["offset_ms"] - (c["epoch_unix"] - a) * 1000)
+    out.append(f"{d} {err:.3f} ms" + (" ok" if err < 1 else " OVER"))
+print(", ".join(out))
+' "$@"
+}
+
+# When the authority's transport last started, by the system clock.
+last_start() { py 'print(wall("a") or 0)' a; }
+
+# The transport started again (after $SINCE) on every daemon within 1 ms
+# of the authority, by the system clock: "same <ms>" or "differ".
+same_start() {
+  SINCE=${SINCE:-0} py '
+since = float(os.environ["SINCE"])
+wait(lambda: all((wall(d) or 0) > since + 0.01 for d in ds), 10)
+walls = {d: wall(d) for d in ds}
+spread = max(abs(w - walls["a"]) for w in walls.values()) * 1000
+print(("same" if spread < 1 else "differ") + f" within {spread:.3f} ms of the authority")
+' "$@"
+}
+
+# Each bridge keeps the beat: phase under 1 ms, measured after a few beats.
+in_phase() {
+  py '
+time.sleep(2.5)
+out = []
+for d in ds:
+    c = clock(d)
+    p = c["phase_ms"]
+    out.append(f"{d} {p:+.3f} ms" + (" ok" if p is not None and abs(p) < 1 else " OFF"))
+print(", ".join(out))
+' "$@"
+}
+
+start a
+URL=$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['url'])")
+start b --join "$URL"
+start c --join "$URL" --sim-network 30,1,0
+
+check "each bridge estimates the authority's clock within 1 ms" "b " offset_errors a b c
+check "(both of them, the slow link too)" "ok, c" offset_errors a b c
+s a device add lfo
+s a set lfo.1.sync 0
+check "a snapshot carries the beat clock and free LFO phases" "1 free lfo anchor" on a jam follow
+check "the playout delay defaults to 40 ms" "delay 40 ms" on b jam delay
+s b jam delay 60ms
+check "a bridge sets it on the authority" "delay 60 ms" on a jam delay
+sleep 0.5 # c's link is slow
+check "and every bridge has it" "delay 60 ms" on c jam delay
+
+s b play
+check "play starts on the same sample everywhere" "same within" same_start a b c
+check "the bridges keep the authority's beat" "b" in_phase b c
+check "(both)" " ok, c" in_phase b c
+check "nobody had to jump" "jumps 0" on c clock
+s a tempo 133
+check "a tempo change lands on the same bar line" " ok, c" in_phase b c
+SINCE=$(last_start) && s c play
+check "a restart while playing starts together again" "same within" same_start a b c
+sleep 2 # into the bar after the restart
+s c daemon stop --force
+start c --join "$URL" --sim-network 30,1,0
+check "a bridge that joins while playing jumps onto the beat" "c " in_phase c
+check "on one of the authority's bar lines" "after the start" py '
+wait(lambda: clock("c")["started"] is not None and clock("c")["relocations"] > 0, 15)
+bar = 4 * 60 / 133
+k = (wall("c") - wall("a")) / bar
+print(f"bar line {round(k)} after the start (off by {abs(k - round(k)) * bar * 1000:.3f} ms)" if k > 0.5 and abs(k - round(k)) * bar < 0.001 else f"not on a bar line: {k:.4f} bars")
+' a c
+s a stop
+check "stop reaches everyone" "stopped" py 'print("stopped" if wait(lambda: not any(run(d, "state")["transport"]["playing"] for d in ds)) else "playing")' a b c
+
+echo "all $pass checks passed"

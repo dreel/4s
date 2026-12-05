@@ -241,7 +241,7 @@ impl Core {
                 if p.tick >= MAX_SONG_TICKS {
                     return Ok(Err(RpcError::invalid(format!("locate to a tick under {MAX_SONG_TICKS}"))));
                 }
-                self.send(Command::Locate { tick: p.tick });
+                self.locate_engine(p.tick);
                 self.locate = p.tick;
                 self.emit(origin, Event::Located { tick: p.tick });
                 ok(self.transport_state())

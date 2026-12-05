@@ -29,6 +29,11 @@ const ORIGIN: &str = "jam";
 /// How long a client waits for the authority to answer and for the op.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 const PING_EVERY: Duration = Duration::from_secs(2);
+/// Clock exchanges before following (so a snapshot can be placed on the
+/// authority's clock), then one a second for a while, then every few.
+const CLOCK_FIRST: usize = 6;
+const CLOCK_FAST: u64 = 15;
+const CLOCK_EVERY: u64 = 3;
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 
 type Reply<T> = oneshot::Sender<Result<T, RpcError>>;
@@ -64,10 +69,11 @@ struct PeerState {
 }
 
 /// A slow, unreliable network for testing a bridge (`4sd --sim-network`):
-/// every message the link sends or receives waits `delay` ms plus up to
-/// `jitter` ms, and each one received drops the connection with
-/// probability `loss` (TCP hides a lost packet; a dropped connection is
-/// what the link sees of a bad one).
+/// every message the link sends or receives arrives `delay` ms plus up to
+/// `jitter` ms after it was sent (in order, and without waiting for the
+/// ones before: see `wire`), and each one received drops the connection
+/// with probability `loss` (TCP hides a lost packet; a dropped connection
+/// is what the link sees of a bad one).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SimNet {
     pub delay_ms: f64,
@@ -359,6 +365,7 @@ async fn run(
 
 enum Pending {
     Hello,
+    Clock,
     Follow,
     Submit(String),
     Call(Reply<Value>),
@@ -374,16 +381,123 @@ struct Session<'a> {
     dice: &'a mut Dice,
 }
 
-impl Session<'_> {
-    /// The simulated network's wait for one message.
-    async fn lag(&mut self) {
-        if let Some(sim) = self.sim {
-            let ms = sim.delay_ms + sim.jitter_ms * self.dice.roll();
-            if ms > 0.0 {
-                tokio::time::sleep(Duration::from_secs_f64(ms / 1000.0)).await;
-            }
+/// What a session sends: requests (and what each one's answer is for),
+/// and clock exchanges, stamped as they go.
+#[derive(Default)]
+struct Outbox {
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    msgs: Vec<Out>,
+}
+
+enum Out {
+    Text(String),
+    Clock(u64),
+}
+
+impl Outbox {
+    fn call(&mut self, method: &str, params: Value, kind: Pending) {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, kind);
+        self.msgs.push(Out::Text(json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params }).to_string()));
+    }
+
+    fn clock(&mut self) {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, Pending::Clock);
+        self.msgs.push(Out::Clock(self.next_id));
+    }
+}
+
+/// When a message sent now arrives through the simulated network: its
+/// delay later, but never before one sent earlier (messages pipeline, so a
+/// busy link does not add up their delays).
+fn arrival(sim: Option<SimNet>, dice: &mut Dice, last: &mut tokio::time::Instant) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    let Some(sim) = sim else { return now };
+    let ms = sim.delay_ms + sim.jitter_ms * dice.roll();
+    *last = (*last).max(now + Duration::from_secs_f64(ms / 1000.0));
+    *last
+}
+
+/// Sleep until `at`, to well under a millisecond (tokio's timer rounds up
+/// to whole ones, which would skew the simulated network's legs unevenly
+/// and the clock estimate with them): the timer for most of it, then
+/// yielding.
+async fn sleep_until_precisely(at: tokio::time::Instant) {
+    tokio::time::sleep_until(at - Duration::from_millis(2)).await;
+    while tokio::time::Instant::now() < at {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Aborts the link's socket tasks when a session ends.
+struct Tasks(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for Tasks {
+    fn drop(&mut self) {
+        for t in &self.0 {
+            t.abort();
         }
     }
+}
+
+type Incoming = Result<Message, tokio_tungstenite::tungstenite::Error>;
+
+/// The socket's two directions as tasks, each message delivered when it
+/// arrives through the simulated network (at once without one).
+fn wire(
+    ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    sim: Option<SimNet>,
+) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<Incoming>, Tasks) {
+    let (mut sink, mut source) = ws.split();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let (in_tx, in_rx) = mpsc::unbounded_channel::<Incoming>();
+    let writer = tokio::spawn(async move {
+        let (mut dice, mut last) = (Dice::new(), tokio::time::Instant::now());
+        // Stamped when sent, then held for the network's delay.
+        let (delayed_tx, mut delayed) = mpsc::unbounded_channel::<(tokio::time::Instant, String)>();
+        let deliver = tokio::spawn(async move {
+            while let Some((at, text)) = delayed.recv().await {
+                sleep_until_precisely(at).await;
+                if sink.send(Message::text(text)).await.is_err() {
+                    break;
+                }
+            }
+            let _ = sink.close().await;
+        });
+        while let Some(text) = out_rx.recv().await {
+            let at = arrival(sim, &mut dice, &mut last);
+            if delayed_tx.send((at, text)).is_err() {
+                break;
+            }
+        }
+        drop(delayed_tx);
+        let _ = deliver.await;
+    });
+    let reader = tokio::spawn(async move {
+        let (mut dice, mut last) = (Dice::new(), tokio::time::Instant::now());
+        let (delayed_tx, mut delayed) = mpsc::unbounded_channel::<(tokio::time::Instant, Incoming)>();
+        let in_tx2 = in_tx.clone();
+        let deliver = tokio::spawn(async move {
+            while let Some((at, m)) = delayed.recv().await {
+                sleep_until_precisely(at).await;
+                if in_tx2.send(m).is_err() {
+                    break;
+                }
+            }
+        });
+        while let Some(m) = source.next().await {
+            let at = arrival(sim, &mut dice, &mut last);
+            let end = m.is_err();
+            if delayed_tx.send((at, m)).is_err() || end {
+                break;
+            }
+        }
+        drop(delayed_tx);
+        let _ = deliver.await;
+    });
+    (out_tx, in_rx, Tasks(vec![writer, reader]))
 }
 
 impl Session<'_> {
@@ -398,16 +512,12 @@ impl Session<'_> {
             .await
             .map_err(|_| "connect timed out".to_string())?
             .map_err(|e| format!("connect: {e}"))?;
-        let (mut sink, mut source) = ws.split();
-        let mut next_id = 0u64;
-        let mut pending: HashMap<u64, Pending> = HashMap::new();
-        let mut send = |sink_msgs: &mut Vec<String>, pending: &mut HashMap<u64, Pending>, method: &str, params: Value, kind: Pending| {
-            next_id += 1;
-            pending.insert(next_id, kind);
-            sink_msgs.push(json!({ "jsonrpc": "2.0", "id": next_id, "method": method, "params": params }).to_string());
+        let (sink, mut source, _tasks) = wire(ws, self.sim);
+        let mut ob = Outbox::default();
+        let (user, clock) = {
+            let c = self.core.lock().unwrap();
+            (c.host_user().to_string(), c.session_clock())
         };
-        let mut out: Vec<String> = Vec::new();
-        let user = self.core.lock().unwrap().host_user().to_string();
         let hello = HelloParams {
             client_name: format!("bridge:{user}"),
             protocol_version: PROTOCOL_VERSION,
@@ -417,34 +527,43 @@ impl Session<'_> {
             auto_seat: Some(false),
             role: Some(Role::Bridge),
         };
-        send(&mut out, &mut pending, "session.hello", serde_json::to_value(hello).unwrap(), Pending::Hello);
-        let resume = self.core.lock().unwrap().replica_resume();
-        send(&mut out, &mut pending, "replica.follow", serde_json::to_value(resume).unwrap(), Pending::Follow);
+        ob.call("session.hello", serde_json::to_value(hello).unwrap(), Pending::Hello);
+        // The follow goes after the first few clock exchanges, so a
+        // snapshot can be placed on the authority's clock.
+        ob.clock();
+        let mut exchanges = 0usize;
+        let mut follow_sent = false;
         let mut following = true;
         // Ops that arrive before the follow is answered wait for it.
         let mut early: Vec<ReplicaOp> = Vec::new();
         // Requests not yet answered go again: the authority runs an op once.
         for (p, _) in self.waiting.iter() {
             let op = p.op.clone();
-            send(&mut out, &mut pending, "replica.submit", serde_json::to_value(p).unwrap(), Pending::Submit(op));
+            ob.call("replica.submit", serde_json::to_value(p).unwrap(), Pending::Submit(op));
         }
         let mut ping = tokio::time::interval(PING_EVERY);
+        let mut clock_tick = tokio::time::interval(Duration::from_secs(1));
+        let mut clock_ticks = 0u64;
         let mut rtt: Option<f64> = None;
         loop {
-            for m in std::mem::take(&mut out) {
-                self.lag().await;
-                sink.send(Message::text(m)).await.map_err(|e| format!("send: {e}"))?;
+            for m in std::mem::take(&mut ob.msgs) {
+                let text = match m {
+                    Out::Text(t) => t,
+                    // Stamped as it goes (into the simulated network too).
+                    Out::Clock(id) => json!({ "jsonrpc": "2.0", "id": id, "method": "clock.ping", "params": { "sent": clock.now() } })
+                        .to_string(),
+                };
+                sink.send(text).map_err(|_| "send: the connection closed".to_string())?;
             }
             self.status.lock().unwrap().pending = self.waiting.len() as u32;
             tokio::select! {
-                msg = source.next() => {
+                msg = source.recv() => {
                     let text = match msg {
                         Some(Ok(Message::Text(t))) => t,
                         Some(Ok(Message::Close(_))) | None => return Err("the authority closed the connection".into()),
                         Some(Err(e)) => return Err(format!("receive: {e}")),
                         Some(Ok(_)) => continue,
                     };
-                    self.lag().await;
                     if let Some(sim) = self.sim && self.dice.roll() < sim.loss {
                         return Err("simulated loss: dropped the connection".into());
                     }
@@ -457,7 +576,7 @@ impl Session<'_> {
                             }),
                             None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
                         };
-                        match pending.remove(&id) {
+                        match ob.pending.remove(&id) {
                             Some(Pending::Hello) => {
                                 let r = result.map_err(|e| format!("the authority refused the bridge: {}", e.message))?;
                                 if r.get("role").and_then(Value::as_str) != Some("authority") {
@@ -467,6 +586,24 @@ impl Session<'_> {
                                 let mut st = self.status.lock().unwrap();
                                 st.connected = true;
                                 st.error = None;
+                            }
+                            Some(Pending::Clock) => {
+                                let received = clock.now();
+                                let Ok(info) = result.and_then(|r| serde_json::from_value::<ClockInfo>(r).map_err(|e| RpcError::failed(e.to_string()))) else {
+                                    continue;
+                                };
+                                let Some(sent) = info.sent else { continue };
+                                self.core.lock().unwrap().clock_exchange(crate::clock::Exchange { sent, remote: info.now, received });
+                                exchanges += 1;
+                                if !follow_sent {
+                                    if exchanges < CLOCK_FIRST {
+                                        ob.clock();
+                                    } else {
+                                        follow_sent = true;
+                                        let resume = self.core.lock().unwrap().replica_resume();
+                                        ob.call("replica.follow", serde_json::to_value(resume).unwrap(), Pending::Follow);
+                                    }
+                                }
                             }
                             Some(Pending::Follow) => {
                                 let r: ReplicaFollowResult = result
@@ -479,7 +616,7 @@ impl Session<'_> {
                                 if !caught {
                                     c.replica_forget();
                                     let resume = c.replica_resume();
-                                    send(&mut out, &mut pending, "replica.follow", serde_json::to_value(resume).unwrap(), Pending::Follow);
+                                    ob.call("replica.follow", serde_json::to_value(resume).unwrap(), Pending::Follow);
                                 }
                                 self.confirmed.send_replace(c.replica_seq());
                             }
@@ -515,7 +652,7 @@ impl Session<'_> {
                                     c.replica_forget();
                                     let resume = c.replica_resume();
                                     following = true;
-                                    send(&mut out, &mut pending, "replica.follow", serde_json::to_value(resume).unwrap(), Pending::Follow);
+                                    ob.call("replica.follow", serde_json::to_value(resume).unwrap(), Pending::Follow);
                                 }
                                 self.confirmed.send_replace(c.replica_seq());
                             }
@@ -525,14 +662,14 @@ impl Session<'_> {
                                 if c.replica_check(seq, hash) {
                                     c.replica_forget();
                                     following = true;
-                                    send(&mut out, &mut pending, "replica.follow", json!({}), Pending::Follow);
+                                    ob.call("replica.follow", json!({}), Pending::Follow);
                                 }
                             }
                             // Missed events: catch up from the last op applied.
                             Some("lagged") if !following => {
                                 let resume = self.core.lock().unwrap().replica_resume();
                                 following = true;
-                                send(&mut out, &mut pending, "replica.follow", serde_json::to_value(resume).unwrap(), Pending::Follow);
+                                ob.call("replica.follow", serde_json::to_value(resume).unwrap(), Pending::Follow);
                             }
                             _ => {}
                         }
@@ -540,28 +677,34 @@ impl Session<'_> {
                 }
                 c = ctl.recv() => match c {
                     None => {
-                        let _ = sink.close().await;
+                        drop(sink);
                         return Ok(());
                     }
                     Some(Ctl::Submit(p, reply)) => {
                         let op = p.op.clone();
-                        send(&mut out, &mut pending, "replica.submit", serde_json::to_value(&p).unwrap(), Pending::Submit(op));
+                        ob.call("replica.submit", serde_json::to_value(&p).unwrap(), Pending::Submit(op));
                         self.waiting.push((p, reply));
                     }
                     Some(Ctl::Call(req, reply)) => {
                         let method = req.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
                         let params = req.get("params").cloned().unwrap_or(json!({}));
-                        send(&mut out, &mut pending, &method, params, Pending::Call(reply));
+                        ob.call(&method, params, Pending::Call(reply));
                     }
                     Some(Ctl::Resync) if !following => {
                         self.core.lock().unwrap().replica_forget();
                         following = true;
-                        send(&mut out, &mut pending, "replica.follow", json!({}), Pending::Follow);
+                        ob.call("replica.follow", json!({}), Pending::Follow);
                     }
                     Some(Ctl::Resync) => {}
                 },
+                _ = clock_tick.tick() => {
+                    clock_ticks += 1;
+                    if follow_sent && (clock_ticks <= CLOCK_FAST || clock_ticks % CLOCK_EVERY == 0) {
+                        ob.clock();
+                    }
+                }
                 _ = ping.tick() => {
-                    send(&mut out, &mut pending, "replica.ping", json!({ "rtt_ms": rtt }), Pending::Ping(Instant::now()));
+                    ob.call("replica.ping", json!({ "rtt_ms": rtt }), Pending::Ping(Instant::now()));
                 }
             }
         }

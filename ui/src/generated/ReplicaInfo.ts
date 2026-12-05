@@ -44,4 +44,10 @@ peers: number,
 /**
  * Why a bridge's link last failed, while it retries.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * The jam's playout delay `D` (`jam.delay`), in ms: how far ahead the
+ * authority schedules transport changes, and how late other replicas
+ * play a player's live events.
+ */
+delay_ms: number, };

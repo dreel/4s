@@ -31,7 +31,7 @@
 use crate::dsp::{Smoother, soft_clip};
 use crate::effect::{AudioEffect, COMMON_PARAMS, ProcessContext};
 use crate::instrument::{Instrument, MAX_BLOCK, MAX_OUTPUTS};
-use crate::modulator::{ModContext, Modulator};
+use crate::modulator::{LFOS, ModContext, Modulator};
 use crate::params::*;
 use fours_protocol::{
     ClipEvent, DEFAULT_CLIP_LENGTH, MAX_CHANNELS, MAX_CLIP_TICKS, MAX_CLIPS, MAX_EFFECTS, MAX_EVENTS, MAX_INSERTS,
@@ -165,6 +165,15 @@ pub enum Command {
     /// Start from tick 0, after `count_in` ticks of metronome only.
     Play { count_in: u32 },
     Stop,
+    /// Run the sequencer and the beat clock `rate` times as fast against
+    /// the sample clock (within 0.1%): a jam's bridge trims it to keep its
+    /// beat in phase with the authority's (RFC 0014).
+    Rate { rate: f64 },
+    /// Set the synced LFOs' beat clock: `beat` at session sample `from`
+    /// (which may be before this engine's start), at the current tempo.
+    BeatAnchor { from: f64, beat: f64 },
+    /// Anchor a free LFO's phase (`Modulator::set_anchor`).
+    LfoAnchor { slot: u8, lfo: u8, from: f64, cycles: f64, hz: f64 },
 }
 
 impl std::fmt::Debug for Command {
@@ -199,6 +208,9 @@ impl std::fmt::Debug for Command {
             Command::PitchBend { slot, semitones } => write!(f, "PitchBend({slot}, {semitones})"),
             Command::Play { count_in } => write!(f, "Play({count_in})"),
             Command::Stop => write!(f, "Stop"),
+            Command::Rate { rate } => write!(f, "Rate({rate})"),
+            Command::BeatAnchor { from, beat } => write!(f, "BeatAnchor({from}, {beat})"),
+            Command::LfoAnchor { slot, lfo, from, cycles, hz } => write!(f, "LfoAnchor({slot}, {lfo}, {from}, {cycles}, {hz})"),
         }
     }
 }
@@ -235,6 +247,11 @@ pub enum Feedback {
     /// The end of a meter period's `Moved` messages: parameters not in them
     /// are at their values set by hand.
     MovedDone,
+    /// The synced LFOs' beat clock moved its anchor: `beat` at session
+    /// sample `from`, then `tempo` (at meter rate, when it changed).
+    BeatAnchor { from: f64, beat: f64, tempo: f32 },
+    /// A free LFO moved its anchor (`Modulator::anchor`).
+    LfoAnchor { slot: u8, lfo: u8, from: f64, cycles: f64, hz: f64 },
 }
 
 struct Slot {
@@ -569,8 +586,15 @@ pub struct Engine {
     /// it runs while stopped too), as a function of the session sample
     /// (RFC 0014), not a sum of blocks: the beat at `beat_anchor.0` and the
     /// tempo since. Play and tempo changes move the anchor.
-    beat_anchor: (u64, f64),
+    beat_anchor: (f64, f64),
     beat_tempo: f32,
+    /// How fast the sequencer and the beat clock run against this engine's
+    /// sample clock: 1, or within 0.1% of it while a jam's bridge keeps
+    /// its beat in phase with the authority's (RFC 0014, `Command::Rate`).
+    rate: f64,
+    /// The anchors last reported (`Feedback::BeatAnchor`, `LfoAnchor`).
+    beat_sent: Option<(f64, f64, f32)>,
+    lfo_sent: [[Option<(f64, f64, f64)>; LFOS]; MAX_MODULATORS],
     master: Smoother,
     master_bus: Vec<f32>,
     master_peak: [f32; 2],
@@ -647,8 +671,11 @@ impl Engine {
             moved_reported: false,
             moved_quiet: 0,
             snap_lanes: SnapLanes::Off,
-            beat_anchor: (0, 0.0),
+            beat_anchor: (0.0, 0.0),
             beat_tempo: globals[TEMPO].clamp(20.0, 300.0),
+            rate: 1.0,
+            beat_sent: None,
+            lfo_sent: [[None; LFOS]; MAX_MODULATORS],
             master: Smoother::new(sr, 0.01, volume_to_gain(globals[MASTER_VOLUME])),
             master_bus: vec![0.0; MAX_BLOCK * 2],
             master_peak: [0.0; 2],
@@ -679,6 +706,12 @@ impl Engine {
     /// far; up to a cell ahead of what has been handed out).
     pub fn session_sample(&self) -> u64 {
         self.pos
+    }
+
+    /// The session sample the next frame handed out is: what a listener
+    /// hears next (output latency aside).
+    pub fn handed_out(&self) -> u64 {
+        self.pos - self.buffered() as u64
     }
 
     /// Frames rendered but not yet handed out.
@@ -1093,13 +1126,30 @@ impl Engine {
                 self.song_pos = self.start_pos;
                 // Synced modulators count from the song's start (the
                 // count-in is before it).
-                self.beat_anchor = (self.pos, (self.start_pos as f64 - self.count_in as f64) / PPQ as f64);
+                self.beat_anchor = (self.pos as f64, (self.start_pos as f64 - self.count_in as f64) / PPQ as f64);
                 self.beat_tempo = self.globals[TEMPO].clamp(20.0, 300.0);
                 self.ended = false;
                 self.wrapped_at = None;
                 self.next_tick_at = self.pos as f64;
-                self.tick_len = self.step_samples(0) / TICKS_PER_STEP as f64;
+                self.tick_len = self.step_samples(0) / TICKS_PER_STEP as f64 / self.rate;
                 emit(Feedback::Started { time: self.time() });
+            }
+            Command::Rate { rate } => {
+                let rate = rate.clamp(0.999, 1.001);
+                if rate != self.rate {
+                    // The beat so far stands; the new rate counts from here.
+                    self.beat_anchor = (self.pos as f64, self.beat_at(self.pos));
+                    self.rate = rate;
+                }
+            }
+            Command::BeatAnchor { from, beat } => {
+                self.beat_tempo = self.globals[TEMPO].clamp(20.0, 300.0);
+                self.beat_anchor = (from, beat);
+            }
+            Command::LfoAnchor { slot, lfo, from, cycles, hz } => {
+                if let Some(Some(m)) = self.modulators.get_mut(slot as usize) {
+                    m.set_anchor(lfo as usize, (from, cycles, hz));
+                }
             }
             Command::Stop => {
                 if self.playing {
@@ -1255,7 +1305,7 @@ impl Engine {
     /// anchor).
     fn beat_at(&self, at: u64) -> f64 {
         let (from, beat) = self.beat_anchor;
-        beat + at.saturating_sub(from) as f64 / self.sr as f64 * self.beat_tempo as f64 / 60.0
+        beat + (at as f64 - from) / self.sr as f64 * self.beat_tempo as f64 * self.rate / 60.0
     }
 
     /// Advance the modulators by `n` frames and move every modulated target
@@ -1263,7 +1313,7 @@ impl Engine {
     fn modulate(&mut self, n: usize) {
         let tempo = self.globals[TEMPO].clamp(20.0, 300.0);
         if tempo != self.beat_tempo {
-            self.beat_anchor = (self.pos, self.beat_at(self.pos));
+            self.beat_anchor = (self.pos as f64, self.beat_at(self.pos));
             self.beat_tempo = tempo;
         }
         let ctx = ModContext { sr: self.sr, tempo, beat: self.beat_at(self.pos), session: self.pos };
@@ -1377,7 +1427,7 @@ impl Engine {
             self.click.start(self.sr, tick % TICKS_PER_BAR as u64 == 0);
         }
         if tick < self.count_in {
-            self.tick_len = self.step_samples((tick / TICKS_PER_STEP as u64) as u32) / TICKS_PER_STEP as f64;
+            self.tick_len = self.step_samples((tick / TICKS_PER_STEP as u64) as u32) / TICKS_PER_STEP as f64 / self.rate;
             self.next_tick_at += self.tick_len;
             self.tick = tick + 1;
             return;
@@ -1470,7 +1520,7 @@ impl Engine {
             }
         }
         // Swing pairs count from the song's first step.
-        self.tick_len = self.step_samples((song_pos / TICKS_PER_STEP as u64) as u32) / TICKS_PER_STEP as f64;
+        self.tick_len = self.step_samples((song_pos / TICKS_PER_STEP as u64) as u32) / TICKS_PER_STEP as f64 / self.rate;
         self.next_tick_at += self.tick_len;
         self.tick = tick + 1;
         self.song_pos = song_pos + 1;
@@ -1711,6 +1761,22 @@ impl Engine {
             emit(Feedback::MovedDone);
             self.moved_reported = self.moved_len > 0;
             self.moved_quiet = 0;
+        }
+        let beat = (self.beat_anchor.0, self.beat_anchor.1, self.beat_tempo);
+        if self.beat_sent != Some(beat) {
+            self.beat_sent = Some(beat);
+            emit(Feedback::BeatAnchor { from: beat.0, beat: beat.1, tempo: beat.2 });
+        }
+        for (slot, m) in self.modulators.iter().enumerate() {
+            for lfo in 0..LFOS {
+                let a = m.as_ref().and_then(|m| m.anchor(lfo));
+                if self.lfo_sent[slot][lfo] != a {
+                    self.lfo_sent[slot][lfo] = a;
+                    if let Some((from, cycles, hz)) = a {
+                        emit(Feedback::LfoAnchor { slot: slot as u8, lfo: lfo as u8, from, cycles, hz });
+                    }
+                }
+            }
         }
     }
 }
