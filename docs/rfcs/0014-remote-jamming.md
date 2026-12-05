@@ -1,6 +1,6 @@
 # RFC 0014: Remote jamming with replicated daemons
 
-- Status: proposed
+- Status: accepted
 - Author: Sam (dreel), drafted with Claude
 - Created: 2026-12-05
 - Revised: 2026-12-05 (Sam: local daemon is the authority by default;
@@ -234,15 +234,20 @@ RFC 0007's per-bridge remote-input delay (`4sd --input-latency`, default
 
 Recording uses the source timestamp, never the playout time, so a take
 lands where its player played it, on every replica (this extends RFC
-0008's output-latency placement to network time). The recorded notes
-reach the clip as an op when the take ends, like any other edit.
+0008's output-latency placement to network time). As today, notes and
+lane points are written into the clip while the take runs: on a bridge
+each is an op (optimistic on the recording bridge), so the other players
+see the take appear as it is played.
 
 Knob moves while performing are both: the source replica applies them at
 once, they travel as timestamped `perf.event`s so other replicas apply them
 at `t + D` as automation would, and the gesture's final value becomes one
-op so the state converges. A replica holds that op until the gesture's
-last `perf.event` has played (`t_last + D`), so a control never jumps to
-the final value and then steps back through the gesture. On the source
+op so the state converges. Ops still apply to the confirmed state in
+`seq` order as soon as they arrive (so state hashes always agree), but
+until the gesture's last `perf.event` has played (`t_last + D`), what a
+remote replica plays and shows for that key follows the delayed events,
+so a control never jumps to the final value and then steps back through
+the gesture. On the source
 bridge the gesture's ops are ordinary pending ops, so an early
 confirmation never pulls the knob back while later moves are pending (rule
 3 under [Optimistic edits](#optimistic-edits-and-reconciliation)). Held notes belong to `(user, device)`: when the
@@ -428,8 +433,10 @@ Sample files are content-addressed. A project's sample reference gains a
 `hash` (SHA-256 of the bytes saved in the bundle), and replicas keep a
 blob cache under `<data_dir>/blobs/<hash>`. A bridge missing a blob fetches
 it from the authority with `blob.get` (chunked); a bridge loading a new
-sample uploads the bytes with `blob.put` *before* sending the op that
-refers to them. The authority checks that the bytes hash to the claimed
+sample uploads the bytes with the existing chunked `sample.upload` (its
+`MAX_UPLOAD_BYTES` and `MAX_UPLOAD_TOTAL_BYTES` caps apply), which now
+also returns the content hash, *before* sending the op that refers to
+them. The authority checks that the bytes hash to the claimed
 SHA-256 and caps each blob's size and the cache's total size (oldest
 unreferenced blobs go first). Until a blob arrives, the pad is silent on that replica
 and its UI shows it downloading. Analysis results (RFC 0011's decode cache,
@@ -472,12 +479,21 @@ New methods (each with a CLI command, per API parity):
 | `clock.ping` | `4s clock` | Offset/RTT exchange; the CLI prints the estimate. |
 | `perf.event` | `4s perf C3 --at <t>` | A timestamped live event (also used by `4s render --input`). |
 | `jam.delay` | `4s jam delay 40ms` | The session's playout delay `D`, an authority op. |
-| `blob.get` / `blob.put` | `4s blob get|put <hash|file>` | Sample bytes. |
+| `blob.get` | `4s blob get <hash>` | Fetch sample bytes by hash. (Uploads reuse `sample.upload`, which now also returns the hash.) |
 | `session.peers` | `4s peers` | Who is connected, their seat, RTT, late-event rate. |
 
 Events added: `replica.op`, `replica.hash`, `perf.event` (relayed), and
 `peers.changed`. `session.hello` gains `role`. Authentication uses the
 existing `--token`; TLS (`wss://`) is required for a non-local authority.
+
+**Identity.** A bridge is one connection carrying several players' local
+clients, so every op and `perf.event` it forwards names the `user` (and
+seat) of the local client that made it, and the authority journals it
+under that user. A bridge must name a user for each of its clients; the
+"no user means the host's user" default (an open backlog bug for remote
+clients) never applies to bridged traffic. In the first version the
+authority trusts what an authenticated bridge says about its users:
+anyone with the token is a trusted player.
 
 ### Phases
 
@@ -492,7 +508,7 @@ existing `--token`; TLS (`wss://`) is required for a non-local authority.
    `perf.event` and the playout delay, held-note cleanup.
 4. **Optimistic overlay**: prediction, confirmation, rollback, op rewriting
    (toggle to set), local seat resolution for MIDI.
-5. **Samples**: content hashes, blob cache, `blob.get`/`put`.
+5. **Samples**: content hashes, blob cache, `blob.get`, hashes from `sample.upload`.
 6. Later: id-block reservation for optimistic structure edits, a listener
    audio stream, and `topology.md` rewritten to describe what was built.
 
