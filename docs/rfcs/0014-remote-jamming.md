@@ -3,6 +3,8 @@
 - Status: proposed
 - Author: Sam (dreel), drafted with Claude
 - Created: 2026-12-05
+- Revised: 2026-12-05 (Sam: local daemon is the authority by default;
+  interval mode and track claims or locks deferred)
 - Discussion: the `jam-rfc` PR
 
 ## Summary
@@ -16,12 +18,12 @@ playing with no network delay; it reconciles when the authority's answer
 comes back. Sequenced material plays identically on every replica because
 every replica has the same state and the same clock, so only edits and live
 performance events cross the network, never audio. Live notes are
-timestamped and played on other replicas a fixed delay later: tens of
-milliseconds within a region ("tight" mode), or exactly one interval later
-across continents ("interval" mode, as in NINJAM). Solo use stays a single
-daemon that is its own authority.
+timestamped and played on other replicas a fixed delay later, tens of
+milliseconds within a region. Every daemon is its own authority by default,
+which is today's solo setup; joining someone else's authority (another
+player's laptop, or a headless one in the cloud) turns it into a bridge.
 
-This replaces the planned audio-less bridge in [topology.md](../topology.md),
+This would replace the planned audio-less bridge in [topology.md](../topology.md),
 which forwards everything upstream and so can only play sound at the
 engine.
 
@@ -58,6 +60,15 @@ means taking turns on one machine.
 | **Authority** | The one replica that orders edits, allocates ids, and settles conflicts. Its journal is the session's history. May be headless (in the cloud). |
 | **Bridge** | A replica that follows an authority. Owns its local MIDI gear, serves local clients, applies their edits optimistically, and plays everyone's events locally. |
 
+**Default: your own daemon is the authority.** A daemon starts as an
+authority, exactly as today, and other players can join it. It becomes a
+bridge only when you choose to join another authority (`4s jam join
+<url>`): another player's laptop or a headless authority in the cloud.
+`4s jam leave` makes it an authority again, keeping the state it had (a
+local copy of the jam to carry on with or save). The player whose daemon is
+the authority hears and sees everything with no network delay and never
+has an edit rolled back; the others go through their bridges.
+
 `Role::Engine` becomes `Role::Authority`, and the unused `Role::Bridge`
 gets its meaning here. Audio is orthogonal to role. A solo daemon is an
 authority with audio, exactly as today.
@@ -82,8 +93,26 @@ flowchart LR
   UI[UI / CLI / agent] -- "JSON-RPC over WAN<br/>no local audio" --> A["4sd authority<br/>(cloud, --no-audio)"]
 ```
 
-A jam: each player runs a bridge; the authority can be one player's daemon
-or a headless one in the cloud.
+A jam, default setup: Alice's daemon stays the authority, and Bob joins
+it, which makes his daemon a bridge.
+
+```mermaid
+flowchart LR
+  subgraph alice["Alice's laptop (hosting)"]
+    UIa[UI / CLI] --> Aa
+    Ma[Akai] --> Aa
+    Aa["4sd authority<br/>orders edits, settles conflicts<br/>replica + audio"] --> Sa((speakers))
+  end
+  subgraph bob["Bob's laptop (joined)"]
+    UIb[UI / CLI] --> Bb
+    Mb[Block] --> Bb
+    Bb["4sd bridge<br/>replica + audio"] --> Sb((speakers))
+  end
+  Bb <-- "ops, perf events,<br/>clock pings, blobs" --> Aa
+```
+
+Or everyone joins a headless authority in the cloud, which keeps the paths
+even when no player is in the middle:
 
 ```mermaid
 flowchart LR
@@ -97,8 +126,8 @@ flowchart LR
     Mb[Block] --> Bb
     Bb["4sd bridge<br/>replica + audio"] --> Sb((speakers))
   end
-  subgraph cloud["Cloud (or a third laptop)"]
-    AS["4sd authority<br/>orders edits, settles conflicts<br/>audio optional"]
+  subgraph cloud["Cloud"]
+    AS["4sd authority (--no-audio)<br/>orders edits, settles conflicts"]
   end
   Ba <-- "ops, perf events,<br/>clock pings, blobs" --> AS
   Bb <-- "ops, perf events,<br/>clock pings, blobs" --> AS
@@ -146,10 +175,9 @@ error is back under one millisecond. A jump larger than 50 ms (a laptop
 waking from sleep) relocates instead of slewing.
 
 Transport changes are scheduled, not immediate: `transport.play` from any
-player is stamped by the authority to start on the next bar boundary far
-enough in the future to reach every replica (the worst one-way path plus
-margin: tight mode's `D`, which stays the bound in interval mode too, not
-the interval), so every replica starts on the same downbeat. Tempo changes take effect on the next bar the same way.
+player is stamped by the authority to start on the next bar boundary at
+least `D` in the future, so every replica starts on the same downbeat.
+Tempo changes take effect on the next bar the same way.
 
 ### Timestamped playout
 
@@ -183,7 +211,7 @@ The same timeline as a chart, with `D` = 40 ms:
 
 ```mermaid
 gantt
-  title Tight mode, D = 40 ms (times in ms after Alice plays)
+  title Playout with D = 40 ms (times in ms after Alice plays)
   dateFormat x
   axisFormat %L ms
   section Alice
@@ -196,42 +224,25 @@ gantt
   hears C3                    :milestone, 40, 40
 ```
 
-**Tight mode** (default): `D` is set per session, default 40 ms, from the
-measured worst one-way path plus a jitter margin. Each player hears the
-others `D` late relative to their own beat. That is fine for most parts at
-regional distances and is how it feels to play in a big room.
-
-**Interval mode** (NINJAM-style): `D` is one interval, by default one bar
-(configurable in bars). What Alice plays in bar 5, Bob hears in bar 6,
-exactly in time with Bob's bar 6. Nobody hears anyone late inside the beat;
-instead everyone is answering what the others played an interval ago.
-Works at any distance. Sequenced clips are not delayed in either mode: they
-are state, so they play in sync everywhere.
-
-```mermaid
-gantt
-  title Interval mode, one bar intervals (Alice plays in bar 1, Bob hears it in bar 2)
-  dateFormat x
-  axisFormat bar %-S
-  tickInterval 1second
-  section Alice
-  plays a fill (heard locally)   :1000, 2000
-  plays a riff                   :2000, 3000
-  section Bob
-  hears Alice's bar-1 fill       :2000, 3000
-  hears Alice's bar-2 riff       :3000, 4000
-```
+`D` is set per session (`jam.delay`), default 40 ms, from the measured
+worst one-way path plus a jitter margin. Each player hears the others `D`
+late relative to their own beat. That is fine for most parts at regional
+distances and is how it feels to play in a big room. Sequenced clips are
+not delayed: they are state, so they play in sync everywhere. `D` replaces
+RFC 0007's per-bridge remote-input delay (`4sd --input-latency`, default
+20 ms), which was the same idea for a bridge with no audio.
 
 Recording uses the source timestamp, never the playout time, so a take
 lands where its player played it, on every replica (this extends RFC
-0008's output-latency placement to network time). In interval mode, a
-remote player's recorded notes therefore show up in the clip one interval
-after they were heard, at their original position.
+0008's output-latency placement to network time). The recorded notes
+reach the clip as an op when the take ends, like any other edit.
 
 Knob moves while performing are both: the source replica applies them at
 once, they travel as timestamped `perf.event`s so other replicas apply them
 at `t + D` as automation would, and the gesture's final value becomes one
-op so the state converges. Held notes belong to `(user, device)`: when the
+op so the state converges. A replica holds that op until the gesture's
+last `perf.event` has played (`t_last + D`), so a control never jumps to
+the final value and then steps back through the gesture. Held notes belong to `(user, device)`: when the
 authority loses a bridge, it emits note-offs for that bridge's held notes
 stamped at the moment it noticed, to every replica.
 
@@ -241,19 +252,21 @@ Light in fiber covers about 200 km per millisecond, and real routes are
 longer than straight lines; add each player's audio buffer (3 to 10 ms) and
 some jitter. Rough one-way figures:
 
-| Distance | Typical one-way | Mode |
+| Distance | Typical one-way | Playable? |
 |----------|-----------------|------|
-| Same building / LAN | under 2 ms | tight, D = 10 to 20 ms |
-| Same city | 3 to 10 ms | tight, D = 20 to 30 ms |
-| Region (up to ~1,500 km) | 10 to 30 ms | tight, D = 30 to 60 ms |
-| Across a continent | 35 to 60 ms | interval (or tight for slow, sparse parts) |
-| Intercontinental | 70 to 150 ms | interval |
+| Same building / LAN | under 2 ms | yes, D = 10 to 20 ms |
+| Same city | 3 to 10 ms | yes, D = 20 to 30 ms |
+| Region (up to ~1,500 km) | 10 to 30 ms | yes, D = 30 to 60 ms |
+| Across a continent | 35 to 60 ms | slow or sparse parts only |
+| Intercontinental | 70 to 150 ms | not for tight playing; needs interval mode (deferred) |
 
 Players can tolerate roughly 20 to 30 ms of delay between each other
 before tight rhythmic playing suffers (this is the range networked-music
-studies keep finding); the authority should be placed near the middle of
-the group, since `D` covers the worst path through it. A cloud authority in
-a central region keeps paths roughly even.
+studies keep finding). `D` covers the worst path through the authority,
+so with the default (the host's laptop as authority) it is the host's link
+to the farthest player; between two players that is just the link between
+them. With three or more spread out, a cloud authority in a central region
+keeps paths even.
 
 ### Replicated state
 
@@ -384,13 +397,11 @@ pure function of the displayed state and its params:
   blocks reserved from the authority to make `clip.new` and friends
   optimistic; not in the first version.
 
-**Continuous gestures.** Two people dragging one knob would make it jitter
-under last-writer-wins. A knob or fader drag opens a short gesture lease
-on that key at the authority (implicitly, on its first move). The lease
-is replicated state, so every bridge knows who holds it. While Alice holds
-it, Bob's bridge does not predict moves of that key: his control shows it
-as held by Alice, and any move that still reaches the authority is rejected
-and rolled back. The lease ends at release or after 500 ms with no moves.
+**No claims or locks in the first version.** Every key is last writer
+wins at the authority, knobs included: if two people drag one knob at
+once, it jumps between their values until one lets go. Gesture leases on a
+key and track claims per seat are possible later additions (see
+[Deferred](#deferred)).
 
 **Undo** runs on the authority, unchanged: per user, skipping keys someone
 else changed since (RFC 0006). Its result reaches everyone as an op.
@@ -448,12 +459,13 @@ New methods (each with a CLI command, per API parity):
 
 | Method | CLI | Purpose |
 |--------|-----|---------|
-| `replica.join` | `4s jam join <url>` (and `4s daemon start --bridge <url>` as a shortcut) | A daemon joins an authority as a bridge; returns a snapshot. |
+| `replica.join` | `4s jam join <url>` (and `4s daemon start --join <url>` as a shortcut) | This daemon joins another authority and becomes its bridge; returns a snapshot. |
+| `replica.leave` | `4s jam leave` | Back to being its own authority, keeping the current state. |
 | `replica.status` | `4s jam` | Role, authority, seq, hash agreement, clock offset, pending ops. |
 | `replica.resync` | `4s jam resync` | Force a fresh snapshot. |
 | `clock.ping` | `4s clock` | Offset/RTT exchange; the CLI prints the estimate. |
-| `perf.event` | `4s play C3 --at <t>` | A timestamped live event (also used by `4s render --input`). |
-| `jam.mode` | `4s jam mode tight --delay 40ms` / `4s jam mode interval --bars 1` | Session playout mode, an authority op. |
+| `perf.event` | `4s perf C3 --at <t>` | A timestamped live event (also used by `4s render --input`). |
+| `jam.delay` | `4s jam delay 40ms` | The session's playout delay `D`, an authority op. |
 | `blob.get` / `blob.put` | `4s blob get|put <hash|file>` | Sample bytes. |
 | `session.peers` | `4s peers` | Who is connected, their seat, RTT, late-event rate. |
 
@@ -471,12 +483,11 @@ existing `--token`; TLS (`wss://`) is required for a non-local authority.
    stream applied by key, state hashes, reconnect. A bridge works as a
    correct but laggy remote (every edit takes a round trip).
 3. **Clock and performance events**: clock sync, PLL, scheduled transport,
-   `perf.event` with tight mode, held-note cleanup.
+   `perf.event` and the playout delay, held-note cleanup.
 4. **Optimistic overlay**: prediction, confirmation, rollback, op rewriting
-   (toggle to set), gesture leases, local seat resolution for MIDI.
+   (toggle to set), local seat resolution for MIDI.
 5. **Samples**: content hashes, blob cache, `blob.get`/`put`.
-6. **Interval mode.**
-7. Later: id-block reservation for optimistic structure edits, a listener
+6. Later: id-block reservation for optimistic structure edits, a listener
    audio stream, and `topology.md` rewritten to describe what was built.
 
 ## Impact on the principles
@@ -546,29 +557,34 @@ and rewritten when phase 4 lands.
   check the bridge shows the authority's value and the journal shows both
   ops in authority order.
 - **Timing**: `perf.event`s from one bridge, rendered on another, land at
-  `t + D` within one sample (offline render of the recorded session) and in
-  interval mode exactly one interval later.
+  `t + D` within one sample (offline render of the recorded session).
 - **Recording**: a remote take recorded through the jam has the same note
   positions as the same input recorded solo.
 - **Reconnect and held notes**: kill a bridge mid-note; the others get a
   note-off; the bridge rejoins and converges.
-- **Manual**: Sam and a second player on two networks, tight and interval
-  modes, with `4s peers` showing RTT and late rates.
+- **Manual**: Sam and a second player on two networks, first with Sam's
+  laptop as the authority and then with a cloud one, with `4s peers` showing RTT and late rates.
+
+## Deferred
+
+Decided against for the first version (Sam, 2026-12-05); the design leaves
+room for each.
+
+- **Interval mode** (NINJAM-style): `D` becomes one interval (say a bar),
+  so what Alice plays in bar 5 Bob hears in bar 6, in time with his bar 6.
+  It makes intercontinental jams playable. It needs only a different `D`
+  and transport scheduling bounded by the network delay rather than the
+  interval.
+- **Claims and locks**: gesture leases on a key while someone drags it, and
+  seats claiming tracks so others' conflicting edits are rejected.
 
 ## Open questions
 
-- Where does the authority run by default for a jam: the host player's
-  laptop (simplest, no cloud) or a cloud instance (fair latency, needs
-  hosting)? Both work; which do we build the UX around first?
-- Interval mode's interval: one bar, or a song-section-sized interval as
-  in NINJAM's 16-beat default? And should each player pick tight or
-  interval per peer (tight with your bandmate in town, interval with the
-  one abroad)?
-- Should a seat be able to claim tracks (ownership), so conflicts on them
-  are rejected instead of last-writer-wins?
 - Listener stream: a compressed mix from the authority (or a player) for
   people who listen without a replica. Deferred.
-- NAT traversal: the first version assumes the authority is reachable
-  (cloud, or a port forward / tunnel). Is that acceptable?
+- NAT traversal: a laptop authority behind a home router is not reachable
+  without a port forward or a tunnel. Since the host's laptop is the
+  default authority, does the first version need a relay or hole punching,
+  or is "use a cloud authority, or a tunnel" acceptable at first?
 - Ableton Link for tempo sync with other software on each laptop, slaved
   to session time.

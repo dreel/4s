@@ -4,8 +4,8 @@
 with several collaborators connected to one shared engine. This doc describes
 how daemons, clients, and controllers are arranged.
 
-> **Proposed redesign:** [RFC 0014](rfcs/0014-remote-jamming.md) replaces
-> the audio-less bridge below with replicas that render audio locally and
+> **Proposed redesign:** [RFC 0014](rfcs/0014-remote-jamming.md) would
+> replace the audio-less bridge below with replicas that render audio locally and
 > an authority that orders edits. This doc describes the current plan until
 > that RFC is accepted and built.
 
