@@ -36,7 +36,8 @@ record: RecordParams | null,
 /**
  * Frames the engine is asked for at a time, as an audio device with
  * this buffer size would (default 1024, 1..8192). The audio is the
- * same at any size (RFC 0014); this is there to check that.
+ * same at any size (RFC 0014); this is there to check that. Small
+ * sizes are slow (a call per block).
  */
 block_size: number | null, 
 /**

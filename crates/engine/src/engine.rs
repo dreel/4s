@@ -688,9 +688,10 @@ impl Engine {
 
     /// Apply `cmd` at session sample `at` (its exact frame, while
     /// rendering). Commands at the same sample apply in the order they
-    /// were scheduled. One due already applies now, unless earlier ones
-    /// due are still waiting (then after them, at the next cell); one that
-    /// finds the queue full applies now.
+    /// were scheduled. One due already applies now, unless others due are
+    /// still waiting: then it waits with them for the next cell, where the
+    /// overdue ones apply in time order. One that finds the queue full
+    /// applies now.
     #[must_use]
     pub fn schedule(&mut self, at: u64, cmd: Command, emit: &mut impl FnMut(Feedback)) -> Option<Returned> {
         let waiting = self.timed.front().is_some_and(|t| t.at <= self.pos);

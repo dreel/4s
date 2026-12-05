@@ -116,7 +116,9 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   mapping.
 - (2026-12-05, RFC 0014 phase 1) nothing in the daemon schedules timed
   commands live yet (`EngineLink::timed` is dropped in `main.rs`); phase 3's
-  playout at `t + D` is its first user.
+  playout at `t + D` is its first user. When it sends commands that hand
+  objects back (removals, auditions), the core's in-flight return budget
+  must count them (`rt.rs`, `RtEngine::process`).
 
 - (2026-11-07, #60 review) assistant `rpc` path params: `PATH_PARAMS` in
   `ui/assistant/schema.cjs` lists the engine-host path params by hand (a

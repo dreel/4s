@@ -255,6 +255,13 @@ pub fn render_graph(spec: &RenderSpec, sample_rate: u32, bars: f64, tail: f64, i
     }
     engine.flush_timed(&mut |f| fb.push(f));
 
+    // The engine renders up to a cell past the end: what happened there
+    // is not in the audio, so it is not reported either.
+    let end = total as f64 / sample_rate as f64;
+    fb.retain(|f| match f {
+        Feedback::Step { time, .. } | Feedback::Trigger { time, .. } => *time < end,
+        _ => true,
+    });
     let feedback = fb.iter().filter(|f| matches!(f, Feedback::Step { .. } | Feedback::Live { .. })).copied().collect();
     let triggers = fb
         .into_iter()
