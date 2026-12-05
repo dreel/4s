@@ -33,15 +33,52 @@ pub fn poly_blep(t: f32, dt: f32) -> f32 {
     }
 }
 
+/// A well-mixed 64-bit hash of `x` (the SplitMix64 finalizer).
+#[inline]
+pub fn mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// A seed for an instrument from its id (FNV-1a), the same on every
+/// replica (RFC 0014).
+pub fn id_seed(id: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in id.bytes() {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// The noise seed of a note: a hash of its instrument's seed, the note,
+/// and the session sample it started on (RFC 0014), so its noise never
+/// depends on what played before.
+pub fn note_seed(instrument: u32, note: u8, at: u64) -> u32 {
+    let h = mix64(mix64(((instrument as u64) << 8) | note as u64) ^ at);
+    (h as u32) ^ ((h >> 32) as u32)
+}
+
 /// Fast deterministic white noise (xorshift32), output in -1..1.
 #[derive(Clone)]
 pub struct Noise {
     state: u32,
 }
 
+impl Default for Noise {
+    fn default() -> Self {
+        Self::new(0x5eed)
+    }
+}
+
 impl Noise {
     pub fn new(seed: u32) -> Self {
         Self { state: seed.max(1) }
+    }
+
+    /// Start the sequence over from `seed`.
+    pub fn reseed(&mut self, seed: u32) {
+        self.state = seed.max(1);
     }
 
     #[inline]

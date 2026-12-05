@@ -98,7 +98,7 @@ impl RenderSpec {
         }
         for (slot, inst) in self.instruments.iter().enumerate() {
             let slot = slot as u8;
-            let instrument = instrument::make(inst.kind, sample_rate as f32);
+            let instrument = instrument::make(inst.kind, sample_rate as f32, &inst.id);
             let _ = e.apply(Command::AddInstrument { slot, instrument }, &mut fb);
             for (i, v) in inst.params.iter().enumerate() {
                 let target = ParamTarget::Instrument { slot, index: i as u16 };

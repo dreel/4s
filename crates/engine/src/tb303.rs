@@ -159,7 +159,7 @@ impl Instrument for Tb303 {
         }
     }
 
-    fn note_on(&mut self, note: u8, velocity: f32, gate_samples: Option<f64>) -> Option<Hit> {
+    fn note_on(&mut self, note: u8, velocity: f32, gate_samples: Option<f64>, _at: u64) -> Option<Hit> {
         // Overlapping notes (keys, or a sequenced slide) glide: legato.
         let held = gate_samples.is_none();
         let glide = self.gate && held;
@@ -288,9 +288,9 @@ mod tests {
     #[test]
     fn held_keys_fall_back_to_the_last_one_still_held() {
         let mut b = Tb303::new(48000.0);
-        b.note_on(36, 0.7, None);
-        b.note_on(43, 0.7, None);
-        b.note_on(48, 0.7, None);
+        b.note_on(36, 0.7, None, 0);
+        b.note_on(43, 0.7, None, 0);
+        b.note_on(48, 0.7, None, 0);
         assert_eq!(b.target, 48.0);
         b.note_off(43);
         assert_eq!((b.target, b.gate), (48.0, true), "a key under the sounding one");

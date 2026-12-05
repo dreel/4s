@@ -16,7 +16,9 @@ multi-channel stereo mixer. Code: `crates/engine`.
 - `Instrument` (`instrument.rs`) is the trait every instrument type
   implements: outputs (each mono or stereo), parameters,
   `note_on`/`note_off` (its only input; a drum machine maps GM notes to
-  voices), and block `render` into
+  voices; `note_on` gets the session sample the note starts on, and
+  anything random in it, noise, is reseeded from a hash of the
+  instrument's id, the note, and that sample: RFC 0014), and block `render` into
   preallocated output buffers (at most `MAX_BLOCK` = 256 frames per call).
   `instrument::make`, `params`, and `outputs` describe each type.
 - `RtEngine` (`rt.rs`) wraps the engine for the audio thread. The control side
@@ -145,6 +147,13 @@ modulator) puts the target back at its base.
   a loop's wrap or a locate while playing, so a period that does not divide
   the loop drifts across passes), or a free `rate`
   (0.01..20 Hz); `phase`). Outputs `<id>.1` .. `<id>.4`, -1..1.
+  Each value is taken at its block's start. Both clocks are functions of
+  the session sample (RFC 0014), not sums of blocks: the beat clock from
+  play's sample and the tempo (re-anchored when the tempo changes), a
+  free LFO's cycles `rate x session time` from the session's start
+  (re-anchored when its rate changes, so turning `rate` does not jump the
+  phase). Sample and hold takes a hash of (LFO, cycle) per cycle, so cycle
+  N has the same value whatever ran before.
 
 ## Automation lanes
 
@@ -213,7 +222,8 @@ one stereo output.
 - **Voice:** two oscillators (`osc1_wave`, `osc2_wave`: 0 saw, 1 square,
   2 triangle, 3 sine; saw and square band-limited with PolyBLEP), oscillator
   2 at `osc2_tune` (-24..24 st) and `osc2_fine` (-50..50 ct, default +7)
-  mixed in at `osc2_level`, plus white `noise`; then a resonant 12 dB
+  mixed in at `osc2_level`, plus white `noise` (each voice's own,
+  reseeded by every note); then a resonant 12 dB
   state-variable low-pass per side (`cutoff` 0..1 = 20 Hz..18 kHz,
   `resonance`), and an amp.
 - **Unison:** every oscillator is a pair detuned apart by `detune` (up to

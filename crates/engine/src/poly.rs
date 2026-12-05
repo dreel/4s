@@ -13,7 +13,7 @@
 //! retriggered or stolen voice keeps its oscillator phases and its
 //! envelopes start from where they are, rather than jumping to silence.
 
-use crate::dsp::{Noise, Svf, TAU, lerp_exp, midi_hz, poly_blep, semitones_to_ratio, soft_clip};
+use crate::dsp::{Noise, Svf, TAU, lerp_exp, midi_hz, note_seed, poly_blep, semitones_to_ratio, soft_clip};
 use crate::instrument::{Hit, Instrument, MAX_BLOCK};
 use crate::params::cont;
 use fours_protocol::{KnobPage, OutputWidth, ParamInfo, ParamKind};
@@ -185,6 +185,8 @@ struct Voice {
     /// Phase increments for this control period.
     dt: [[f32; 2]; 2],
     filter: [Svf; 2],
+    /// Reseeded by every note (RFC 0014).
+    noise: Noise,
 }
 
 impl Voice {
@@ -214,7 +216,8 @@ pub struct Poly {
     params: [f32; NUM_PARAMS],
     voices: [Voice; VOICES],
     started: u64,
-    noise: Noise,
+    /// From the instrument's id: noise seeds hash it with each note.
+    seed: u32,
     lfo_phase: f32,
     bend_target: f32,
     bend: f32,
@@ -228,7 +231,7 @@ impl Poly {
             params: [0.0; NUM_PARAMS],
             voices: Default::default(),
             started: 0,
-            noise: Noise::new(0x5eed),
+            seed: 0,
             lfo_phase: 0.0,
             bend_target: 0.0,
             bend: 0.0,
@@ -268,7 +271,7 @@ impl Instrument for Poly {
         }
     }
 
-    fn note_on(&mut self, note: u8, velocity: f32, gate_samples: Option<f64>) -> Option<Hit> {
+    fn note_on(&mut self, note: u8, velocity: f32, gate_samples: Option<f64>, at: u64) -> Option<Hit> {
         let i = self.pick(note);
         self.started += 1;
         let v = &mut self.voices[i];
@@ -278,6 +281,7 @@ impl Instrument for Poly {
             v.filter.iter_mut().for_each(Svf::reset);
         }
         v.note = note;
+        v.noise.reseed(note_seed(self.seed, note, at));
         v.velocity = velocity.clamp(0.0, 1.0);
         v.age = self.started;
         v.held = true;
@@ -293,6 +297,10 @@ impl Instrument for Poly {
             v.amp.stage = Stage::Release;
             v.fenv.stage = Stage::Release;
         }
+    }
+
+    fn set_seed(&mut self, seed: u32) {
+        self.seed = seed;
     }
 
     fn pitch_bend(&mut self, semitones: f32) {
@@ -368,7 +376,7 @@ impl Instrument for Poly {
                             }
                         }
                     }
-                    let nz = noise * self.noise.next();
+                    let nz = noise * v.noise.next();
                     let l = (side[0] * near + side[1] * far + nz) * norm;
                     let r = (side[0] * far + side[1] * near + nz) * norm;
                     v.fenv.next(&fr);
@@ -415,10 +423,10 @@ mod tests {
     fn eight_voices_then_the_oldest_is_stolen() {
         let mut s = Poly::new(SR);
         for k in 0..8 {
-            s.note_on(48 + k, 0.8, None);
+            s.note_on(48 + k, 0.8, None, 0);
         }
         assert_eq!(s.voices.iter().filter(|v| v.active()).count(), 8);
-        s.note_on(70, 0.8, None);
+        s.note_on(70, 0.8, None, 0);
         let notes: Vec<u8> = s.voices.iter().map(|v| v.note).collect();
         assert!(!notes.contains(&48) && notes.contains(&70), "{notes:?}");
         let full = run(&mut s, 0.2);
@@ -436,8 +444,8 @@ mod tests {
     #[test]
     fn a_repeated_note_reuses_its_voice() {
         let mut s = Poly::new(SR);
-        s.note_on(60, 0.8, None);
-        s.note_on(60, 0.8, None);
+        s.note_on(60, 0.8, None, 0);
+        s.note_on(60, 0.8, None, 0);
         assert_eq!(s.voices.iter().filter(|v| v.active()).count(), 1);
     }
 
@@ -445,7 +453,7 @@ mod tests {
     #[test]
     fn a_timed_note_releases_itself() {
         let mut s = Poly::new(SR);
-        s.note_on(60, 0.8, Some(0.1 * SR as f64));
+        s.note_on(60, 0.8, Some(0.1 * SR as f64), 0);
         run(&mut s, 0.05);
         assert!(s.voices[0].held);
         run(&mut s, 0.1);
@@ -459,7 +467,7 @@ mod tests {
         let level = |vel: f32, amt: f32| {
             let mut s = Poly::new(SR);
             s.set_param(VELOCITY, amt);
-            s.note_on(57, vel, None);
+            s.note_on(57, vel, None, 0);
             rms(&run(&mut s, 0.3)[4800..])
         };
         assert!(level(0.3, 1.0) < 0.6 * level(1.0, 1.0));
@@ -474,7 +482,7 @@ mod tests {
             let mut s = Poly::new(SR);
             s.set_param(WIDTH, width);
             s.set_param(DETUNE, 1.0);
-            s.note_on(57, 1.0, None);
+            s.note_on(57, 1.0, None, 0);
             let mut d = 0.0f32;
             for _ in 0..40 {
                 s.render(256);

@@ -147,7 +147,7 @@ impl Instrument for Sampler {
         std::mem::replace(slot, sample)
     }
 
-    fn note_on(&mut self, note: u8, velocity: f32, gate_samples: Option<f64>) -> Option<Hit> {
+    fn note_on(&mut self, note: u8, velocity: f32, gate_samples: Option<f64>, _at: u64) -> Option<Hit> {
         let pad = note.checked_sub(FIRST_NOTE).map(|p| p as usize).filter(|p| *p < PADS)?;
         let sample = self.samples[pad].as_ref()?;
         let frames = (sample.len() / 2) as f64;
@@ -269,7 +269,7 @@ mod tests {
     }
 
     fn crossings(s: &mut Sampler, note: u8, secs: f32) -> usize {
-        s.note_on(note, 1.0, None);
+        s.note_on(note, 1.0, None, 0);
         let mut n = 0;
         let mut last = 0.0f32;
         for _ in 0..(secs * SR / 256.0) as usize {
@@ -291,7 +291,7 @@ mod tests {
     fn pads_play_their_samples_at_their_pitch() {
         let mut s = Sampler::new(SR);
         assert!(s.set_sample(0, Some(sine())).is_none());
-        assert!(s.note_on(FIRST_NOTE + 1, 1.0, None).is_none(), "pad 2 has no sample");
+        assert!(s.note_on(FIRST_NOTE + 1, 1.0, None, 0).is_none(), "pad 2 has no sample");
         let base = crossings(&mut s, FIRST_NOTE, 0.5);
         assert!((48..=52).contains(&base), "100 Hz over half a second: {base}");
         let mut up = Sampler::new(SR);

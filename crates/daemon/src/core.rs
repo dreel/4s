@@ -554,7 +554,7 @@ impl Core {
     }
 
     fn add_instrument_unchecked(&mut self, id: &str, kind: InstrumentType, name: &str, slot: u8) {
-        let instrument = instrument::make(kind, self.sample_rate as f32);
+        let instrument = instrument::make(kind, self.sample_rate as f32, id);
         self.send(Command::AddInstrument { slot, instrument });
         self.slot_used[slot as usize] = true;
         self.instruments.push(InstrumentState {

@@ -93,6 +93,19 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Follow-ups
 
+- (2026-12-05, RFC 0014 phase 1) determinism: some instrument state still
+  carries history from earlier notes, so a replica that joins late can
+  differ until its voices start fresh: 808 hat and cowbell oscillator
+  phases (`voices.rs`, `Hat`, `Cowbell`), voice filters left mid-decay
+  when a voice goes quiet (`Kick::click_lp`, `Snare`, `Clap`, `Tom`), the
+  poly's vibrato LFO and bend glide (`poly.rs`, `lfo_phase`, `bend`), and
+  the 303's oscillator and filter (`tb303.rs`). Restart each from a fixed
+  state on a fresh note, or derive it from session time like the LFOs.
+- (2026-12-05, RFC 0014 phase 1) free LFOs re-anchor their phase when
+  their rate changes (`modulator.rs`, `Lfo::anchor`); the anchor is engine
+  state, so phase 2's snapshot must carry it (or rate changes must be
+  timed) for a joining replica's free LFOs to match.
+
 - (2026-12-05, RFC 0014 phase 1) live MIDI: notes from a device still play
   and record at the next cell after the core thread forwards them, not by
   their arrival time: the input callback ignores its timestamp
