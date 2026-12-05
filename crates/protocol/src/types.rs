@@ -847,6 +847,65 @@ pub struct ReplicaTiming {
     pub grid: BeatGrid,
 }
 
+/// What a performance event does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PerfKind {
+    NoteOn,
+    NoteOff,
+}
+
+/// A performance event's data.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct PerfData {
+    /// The instrument it plays. A source may leave it out (its seat's
+    /// focus); once it travels it is always set.
+    #[serde(default)]
+    pub instrument: Option<String>,
+    /// MIDI note (0..127; a drum machine plays the voice on that GM note).
+    #[serde(default)]
+    pub note: Option<u8>,
+    /// 0..1 (note-on; default 1).
+    #[serde(default)]
+    pub velocity: Option<f32>,
+}
+
+/// A live performance event (RFC 0014): a note played, stamped with when
+/// it was played. The replica it was played on (its source) plays it at
+/// once; every other replica plays it at `t + D` (`jam.delay`), or at once
+/// and counted late if it arrives after that; recording places it at `t`
+/// everywhere.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct PerfEvent {
+    /// When it was played, on the authority's session clock, in seconds
+    /// (default: now).
+    #[serde(default)]
+    pub t: Option<f64>,
+    /// Who played it (default: the caller's user).
+    #[serde(default)]
+    pub user: Option<String>,
+    /// The seat it was played in (default: the caller's).
+    #[serde(default)]
+    pub seat: Option<String>,
+    /// The device it came from (default: `cli`). Held notes belong to
+    /// (user, device): a note-off from the same pair releases them.
+    #[serde(default)]
+    pub device: Option<String>,
+    pub kind: PerfKind,
+    #[serde(default)]
+    pub data: PerfData,
+}
+
+/// A note an authority holds for someone, in a snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct HeldNote {
+    pub user: String,
+    pub device: String,
+    pub instrument: String,
+    pub note: u8,
+    pub velocity: f32,
+}
+
 /// The authority's clocks in a snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 pub struct ReplicaClock {
@@ -1063,6 +1122,9 @@ pub enum Event {
     /// while bridges follow it; a bridge that had another hash at that seq
     /// follows again for a snapshot.
     ReplicaHash { seq: u64, hash: String },
+    /// A live performance event, for the jam's replicas (`replica.follow`
+    /// subscribes): play it at `t + D`.
+    PerfEvent { event: PerfEvent },
     /// This subscriber fell behind and missed events; refetch `state.get`.
     Lagged { missed: u32 },
 }
@@ -1097,6 +1159,7 @@ impl Event {
             Event::Reset => "reset",
             Event::ReplicaOp { .. } => "replica_op",
             Event::ReplicaHash { .. } => "replica_hash",
+            Event::PerfEvent { .. } => "perf_event",
             Event::Lagged { .. } => "lagged",
         }
     }

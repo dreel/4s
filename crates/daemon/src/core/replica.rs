@@ -184,7 +184,7 @@ impl Core {
         // building the doc, which matters for a stream of notes. Notes a
         // take records reach clips when the take is written, as an entry
         // of its own.
-        if matches!(entry.method.as_str(), "voice.note_on" | "voice.note_off" | "voice.trigger") {
+        if matches!(entry.method.as_str(), "voice.note_on" | "voice.note_off" | "voice.trigger" | "perf.event") {
             return;
         }
         let fresh = matches!(entry.method.as_str(), "project.new" | "project.load" | "project.import") && entry.error.is_none();
@@ -242,6 +242,7 @@ impl Core {
                     locate: self.locate,
                     clock: Some(self.replica_clock()),
                     peers,
+                    held: self.held_notes(),
                 }),
                 hash_of(&now),
             ),
@@ -382,6 +383,7 @@ impl Core {
             return Err(RpcError::failed("a take is recording: stop it first"));
         }
         self.clock_reset();
+        self.perf_reset();
         let r = &mut self.replica;
         r.role = Role::Bridge;
         r.seq = 0;
@@ -400,6 +402,8 @@ impl Core {
     /// its own.
     pub fn replica_become_authority(&mut self) {
         self.clock_reset();
+        self.set_perf_up(None);
+        self.perf_reset();
         let r = &mut self.replica;
         r.role = Role::Authority;
         r.epoch = new_epoch();
@@ -437,7 +441,7 @@ impl Core {
             HistoryGet | SeatList => Route::Forward,
             m if m.read_only() => Route::Local,
             // Performance (phase 3), this machine's MIDI, and a copy saved here.
-            VoiceTrigger | VoiceNoteOn | VoiceNoteOff | MidiConnect | MidiDisconnect | MidiRename | MidiSetSeat
+            VoiceTrigger | VoiceNoteOn | VoiceNoteOff | PerfEvent | MidiConnect | MidiDisconnect | MidiRename | MidiSetSeat
             | ControllerSetMode | ProjectSave => Route::Local,
             ProjectLoad => Route::Refuse(
                 "this daemon is a bridge: it plays the authority's project (load it there, or `4s jam leave` first)".into(),
@@ -498,6 +502,8 @@ impl Core {
             self.timing.delay = c.delay_ms / 1000.0;
         }
         self.bridge_snapshot_clock(snap.clock, snap.playing, relocated, origin);
+        // The players' keys that are down (the project load let go of all).
+        self.hold_snapshot_notes(snap.held);
         for u in self.history.clear() {
             self.emit_history(&u, origin);
         }

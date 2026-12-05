@@ -43,6 +43,16 @@ multi-channel stereo mixer. Code: `crates/engine`.
   blocks up to `MAX_BLOCK` did; a 64-bar render of drums, an eight-note
   poly chord, two LFO routes, a delay, and a reverb took the same time
   before and after (about 1.2 s for 128 s of audio, release build).
+- **Jam timing** (RFC 0014 phase 3). `Command::Rate` runs the sequencer
+  and the beat clock up to 0.1% faster or slower than the sample clock (a
+  bridge's PLL); the beat so far stands and the new rate counts from
+  then. `Command::BeatAnchor` and `Command::LfoAnchor` put the synced
+  LFOs' beat clock and a free LFO's phase where a jam's authority has
+  them, and the engine reports its own as `Feedback::BeatAnchor` /
+  `Feedback::LfoAnchor` when they change. `Command::NoteFrom { at }` says
+  the next note was played at session sample `at` (a key's driver
+  timestamp, a jam player's stamp): its `Feedback::Live` places it there,
+  so a take records it where it was played, however late it is applied.
 - **Adding and removing instruments.** The daemon builds the
   `Box<dyn Instrument>` on the control side and sends it in
   `Command::AddInstrument`. `RemoveInstrument` takes it out of its slot and

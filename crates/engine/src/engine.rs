@@ -174,6 +174,11 @@ pub enum Command {
     BeatAnchor { from: f64, beat: f64 },
     /// Anchor a free LFO's phase (`Modulator::set_anchor`).
     LfoAnchor { slot: u8, lfo: u8, from: f64, cycles: f64, hz: f64 },
+    /// The next `NoteOn` or `NoteOff` was played at session sample `at`
+    /// (handed out then; a key's driver timestamp, or a jam player's
+    /// stamp), however much later it is applied: its `Feedback::Live`
+    /// places it there, so a take records it where it was played.
+    NoteFrom { at: u64 },
 }
 
 impl std::fmt::Debug for Command {
@@ -211,6 +216,7 @@ impl std::fmt::Debug for Command {
             Command::Rate { rate } => write!(f, "Rate({rate})"),
             Command::BeatAnchor { from, beat } => write!(f, "BeatAnchor({from}, {beat})"),
             Command::LfoAnchor { slot, lfo, from, cycles, hz } => write!(f, "LfoAnchor({slot}, {lfo}, {from}, {cycles}, {hz})"),
+            Command::NoteFrom { at } => write!(f, "NoteFrom({at})"),
         }
     }
 }
@@ -226,7 +232,8 @@ pub enum Feedback {
     /// taken off; negative during a count-in), and `pos` the song position
     /// heard; `None` when stopped. `gate` notes release by themselves after
     /// half a step.
-    Live { slot: u8, note: u8, velocity: f32, on: bool, gate: bool, tick: Option<f64>, pos: Option<f64>, time: f64 },
+    /// `from`: the session sample it was played at (`Command::NoteFrom`).
+    Live { slot: u8, note: u8, velocity: f32, on: bool, gate: bool, tick: Option<f64>, pos: Option<f64>, time: f64, from: Option<u64> },
     /// A slot switched to a launched clip (or, `None`, back to its
     /// arrangement) at `tick` from play, song position `pos`; both 0 and
     /// the start point when stopped or counting in.
@@ -594,6 +601,8 @@ pub struct Engine {
     rate: f64,
     /// The anchors last reported (`Feedback::BeatAnchor`, `LfoAnchor`).
     beat_sent: Option<(f64, f64, f32)>,
+    /// `Command::NoteFrom`, for the next note.
+    note_from: Option<u64>,
     lfo_sent: [[Option<(f64, f64, f64)>; LFOS]; MAX_MODULATORS],
     master: Smoother,
     master_bus: Vec<f32>,
@@ -675,6 +684,7 @@ impl Engine {
             beat_tempo: globals[TEMPO].clamp(20.0, 300.0),
             rate: 1.0,
             beat_sent: None,
+            note_from: None,
             lfo_sent: [[None; LFOS]; MAX_MODULATORS],
             master: Smoother::new(sr, 0.01, volume_to_gain(globals[MASTER_VOLUME])),
             master_bus: vec![0.0; MAX_BLOCK * 2],
@@ -790,7 +800,7 @@ impl Engine {
     /// The tick from play (fractional, negative in a count-in) whose sound
     /// reaches the listener now, and the song position it is, or `None`
     /// when stopped.
-    fn heard_tick(&self) -> Option<(f64, f64)> {
+    fn heard_tick(&self, from: Option<u64>) -> Option<(f64, f64)> {
         if !self.playing {
             return None;
         }
@@ -799,7 +809,10 @@ impl Engine {
         // next one is due.
         // What is heard now went out `output_latency` ago, and the frames
         // rendered but not handed out yet go out before anything new.
-        let delay = self.output_latency * self.sr as f64 + self.buffered() as f64;
+        // A note played at `from` was played that much before the frames
+        // handed out now.
+        let since = from.map_or(0.0, |f| (self.pos.saturating_sub(self.buffered() as u64) as f64 - f as f64).max(0.0));
+        let delay = self.output_latency * self.sr as f64 + self.buffered() as f64 + since;
         let back = (self.next_tick_at - self.pos as f64) / tick_len + delay / tick_len;
         let tick = self.tick as f64 - self.count_in as f64 - back;
         if tick < 0.0 {
@@ -1082,20 +1095,22 @@ impl Engine {
             }
             Command::NoteOn { slot, note, velocity, gate: gated } => {
                 let time = self.time();
-                let (tick, pos) = self.heard_tick().unzip();
+                let from = self.note_from.take();
+                let (tick, pos) = self.heard_tick(from).unzip();
                 let gate = gated.then(|| self.sixteenth() * 0.5);
                 if let Some(Some(s)) = self.slots.get_mut(slot as usize) {
                     if let Some(h) = s.instrument.note_on(note, velocity, gate, self.pos) {
                         emit(Feedback::Trigger { slot, voice: h.voice, note: h.note, velocity: h.velocity, time, step: None });
                     }
-                    emit(Feedback::Live { slot, note, velocity, on: true, gate: gated, tick, pos, time });
+                    emit(Feedback::Live { slot, note, velocity, on: true, gate: gated, tick, pos, time, from });
                 }
             }
             Command::NoteOff { slot, note } => {
-                let (time, (tick, pos)) = (self.time(), self.heard_tick().unzip());
+                let from = self.note_from.take();
+                let (time, (tick, pos)) = (self.time(), self.heard_tick(from).unzip());
                 if let Some(Some(s)) = self.slots.get_mut(slot as usize) {
                     s.instrument.note_off(note);
-                    emit(Feedback::Live { slot, note, velocity: 0.0, on: false, gate: false, tick, pos, time });
+                    emit(Feedback::Live { slot, note, velocity: 0.0, on: false, gate: false, tick, pos, time, from });
                 }
             }
             Command::PitchBend { slot, semitones } => {
@@ -1134,6 +1149,7 @@ impl Engine {
                 self.tick_len = self.step_samples(0) / TICKS_PER_STEP as f64 / self.rate;
                 emit(Feedback::Started { time: self.time() });
             }
+            Command::NoteFrom { at } => self.note_from = Some(at),
             Command::Rate { rate } => {
                 let rate = rate.clamp(0.999, 1.001);
                 if rate != self.rate {
@@ -2308,7 +2324,7 @@ pub(crate) mod tests {
             let _ = e.apply(Command::SetParam { target: ParamTarget::Global(g), value: v }, &mut |_| {});
         }
         let _ = e.apply(Command::Play { count_in: 0 }, &mut |_| {});
-        let pos = |e: &mut Engine| e.heard_tick().map(|(_, p)| p).unwrap();
+        let pos = |e: &mut Engine| e.heard_tick(None).map(|(_, p)| p).unwrap();
         render_secs(&mut e, 2.01, &mut vec![]);
         let p = pos(&mut e);
         assert!((p - (384.0 + 1.92 - 9.6)).abs() < 2.0, "entering the loop: {p}");

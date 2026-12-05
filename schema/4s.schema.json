@@ -1204,6 +1204,23 @@
             "type": "object"
           },
           {
+            "description": "A live performance event, for the jam's replicas (`replica.follow`\nsubscribes): play it at `t + D`.",
+            "properties": {
+              "event": {
+                "$ref": "#/$defs/PerfEvent"
+              },
+              "type": {
+                "const": "perf_event",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "event"
+            ],
+            "type": "object"
+          },
+          {
             "description": "This subscriber fell behind and missed events; refetch `state.get`.",
             "properties": {
               "missed": {
@@ -1862,6 +1879,101 @@
         "enum": [
           "mono",
           "stereo"
+        ],
+        "type": "string"
+      },
+      "PerfData": {
+        "description": "A performance event's data.",
+        "properties": {
+          "instrument": {
+            "default": null,
+            "description": "The instrument it plays. A source may leave it out (its seat's\nfocus); once it travels it is always set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "default": null,
+            "description": "MIDI note (0..127; a drum machine plays the voice on that GM note).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "velocity": {
+            "default": null,
+            "description": "0..1 (note-on; default 1).",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "PerfEvent": {
+        "description": "A live performance event (RFC 0014): a note played, stamped with when\nit was played. The replica it was played on (its source) plays it at\nonce; every other replica plays it at `t + D` (`jam.delay`), or at once\nand counted late if it arrives after that; recording places it at `t`\neverywhere.",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/PerfData",
+            "default": {
+              "instrument": null,
+              "note": null,
+              "velocity": null
+            }
+          },
+          "device": {
+            "default": null,
+            "description": "The device it came from (default: `cli`). Held notes belong to\n(user, device): a note-off from the same pair releases them.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/$defs/PerfKind"
+          },
+          "seat": {
+            "default": null,
+            "description": "The seat it was played in (default: the caller's).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "t": {
+            "default": null,
+            "description": "When it was played, on the authority's session clock, in seconds\n(default: now).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "user": {
+            "default": null,
+            "description": "Who played it (default: the caller's user).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "PerfKind": {
+        "description": "What a performance event does.",
+        "enum": [
+          "note_on",
+          "note_off"
         ],
         "type": "string"
       },
@@ -3185,7 +3297,7 @@
     "type": "object"
   },
   "project_format_version": 8,
-  "protocol_version": 13,
+  "protocol_version": 14,
   "read_only_methods": [
     "session.hello",
     "state.get",
@@ -4966,6 +5078,101 @@
         ],
         "type": "object"
       },
+      "PerfData": {
+        "description": "A performance event's data.",
+        "properties": {
+          "instrument": {
+            "default": null,
+            "description": "The instrument it plays. A source may leave it out (its seat's\nfocus); once it travels it is always set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "default": null,
+            "description": "MIDI note (0..127; a drum machine plays the voice on that GM note).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "velocity": {
+            "default": null,
+            "description": "0..1 (note-on; default 1).",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "PerfEvent": {
+        "description": "A live performance event (RFC 0014): a note played, stamped with when\nit was played. The replica it was played on (its source) plays it at\nonce; every other replica plays it at `t + D` (`jam.delay`), or at once\nand counted late if it arrives after that; recording places it at `t`\neverywhere.",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/PerfData",
+            "default": {
+              "instrument": null,
+              "note": null,
+              "velocity": null
+            }
+          },
+          "device": {
+            "default": null,
+            "description": "The device it came from (default: `cli`). Held notes belong to\n(user, device): a note-off from the same pair releases them.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/$defs/PerfKind"
+          },
+          "seat": {
+            "default": null,
+            "description": "The seat it was played in (default: the caller's).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "t": {
+            "default": null,
+            "description": "When it was played, on the authority's session clock, in seconds\n(default: now).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "user": {
+            "default": null,
+            "description": "Who played it (default: the caller's user).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "PerfKind": {
+        "description": "What a performance event does.",
+        "enum": [
+          "note_on",
+          "note_off"
+        ],
+        "type": "string"
+      },
       "Placement": {
         "description": "A clip placed on the song timeline. It plays from `offset` ticks into\nthe clip, looping at the clip's length, for `length` ticks.",
         "properties": {
@@ -5649,6 +5856,25 @@
       },
       "ReplicaPingParams": {
         "properties": {
+          "events": {
+            "default": null,
+            "description": "Other players' performance events the bridge has played, and how\nmany of them arrived after their playout time.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "late": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "rtt_ms": {
             "default": null,
             "description": "The round trip the bridge measured on its last ping, in ms.",
@@ -8736,6 +8962,23 @@
           },
           "params": {
             "$ref": "#/$defs/JamDelayParams"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Play a live performance event (a note on or off), stamped `t`: here\nat once, and on the jam's other replicas at `t + D`.",
+        "properties": {
+          "method": {
+            "const": "perf.event",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/PerfEvent"
           }
         },
         "required": [

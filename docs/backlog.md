@@ -142,8 +142,13 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   `sample:` keys are left out of the jam's hash so a bridge without the
   files still agrees (`core/replica.rs`, `hash_of`). Phase 5's blobs
   remove both. A sampler load from an upload is refused on a bridge.
-- (2026-12-05, RFC 0014 phase 2) jam snapshot: no held notes (phase 3
-  plays performance).
+- (2026-12-05, RFC 0014 phase 3) jam performance: pitch bend and
+  `voice.trigger` (a gated note) play only where they are played, and
+  knob moves are not performance events yet. A bridge still refuses
+  `transport.record`, so only the authority records takes. The app's
+  notes (`voice.note_on`) go out as device `app`, so two of one user's
+  apps on one bridge release each other's notes elsewhere. Late events
+  are counted, but `D` is not tuned from them.
 - (2026-12-05, RFC 0014 phase 2) jam MIDI: on a bridge, MIDI input that
   edits (mapped knobs, a Block's pads) is refused (`Core::bridge_route`):
   it is resolved against the bridge's seats, which are not the
@@ -165,6 +170,13 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   song's bar lines). With bridges following, a stop ends a take and
   settles waiting launches when it is asked for, D before the engines
   stop: notes played in between are not in the take.
+- (2026-12-05, #72 review) jam timing: an op carries one timing, so a
+  `batch` with several tempo changes sends bridges only the last one's
+  grid (the authority scheduled each). And a bridge queues each transport
+  change no earlier than the last it queued, so a timed restart or locate
+  that arrives while a jump's start is queued (up to a bar ahead) lands
+  later there than on the authority (the PLL or the next jump puts it
+  back on the beat, not on the song position).
 - (2026-12-05, RFC 0014 phase 3) jam clock: the clock estimate assumes the
   link's two directions take as long; an asymmetric route (a slow uplink)
   offsets it by half the difference, which no ping exchange can see.

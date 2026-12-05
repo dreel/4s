@@ -13,6 +13,7 @@ mod clips;
 mod devices;
 mod grid;
 mod lanes;
+mod perf;
 pub(crate) mod record;
 pub(crate) mod replica;
 mod samples;
@@ -198,6 +199,9 @@ pub struct Core {
     replica: replica::Replica,
     /// The session clock and the jam's time (`timing.rs`).
     timing: timing::Timing,
+    perf: perf::Perf,
+    /// The MIDI message being handled: when its driver got it.
+    midi_at: Option<f64>,
 }
 
 /// An open `history.group_begin` on one connection.
@@ -292,6 +296,8 @@ impl Core {
             segment_base: default_project(),
             replica: replica::Replica::new(),
             timing: timing::Timing::new(clock, timed),
+            perf: perf::Perf::default(),
+            midi_at: None,
         };
         core.rebuild_params();
         core.apply_project_file(&default_project(), "engine").expect("default project applies");
@@ -1251,6 +1257,8 @@ impl Core {
             self.device_input(&seat, &device, profile, model, &format!("midi:{device}"), &msg.data, &origin);
             return;
         }
+        // Its notes are stamped when the driver got them (`midi_input`).
+        self.midi_at = Some(self.timing.clock.at(msg.at));
         let p = MidiInputParams {
             device: device.clone(),
             data: msg.data,
@@ -1265,6 +1273,7 @@ impl Core {
         }
         let user = self.host_user.clone();
         let _ = self.handle(Request::MidiInput(p), &origin, &client, Some(&user));
+        self.midi_at = None;
     }
 
     // ---- midi --------------------------------------------------------------
@@ -1398,7 +1407,16 @@ impl Core {
             self.emit(origin, Event::MidiIn { port: p.device.clone(), data: p.data.clone() });
             format!("input:{client}:{}", p.device)
         };
+        // A player's notes: stamped (a device here: when its driver got
+        // them) and sent to the jam.
+        let at = self.midi_at.take().unwrap_or_else(|| self.timing.clock.now());
+        let user = match self.clients.get(client).and_then(|c| c.user.clone()) {
+            Some(u) => u,
+            None => self.host_user.clone(),
+        };
+        self.perf_begin(at, &user, &seat, &p.device);
         self.device_input(&seat, &p.device, profile, model, &holder, &p.data, origin);
+        self.perf_end();
         Ok(())
     }
 
@@ -1493,8 +1511,13 @@ impl Core {
                     self.emit("engine", Event::Trigger { instrument, voice, note, velocity, time });
                 }
             }
-            Feedback::Live { slot, note, velocity, on, gate, tick: Some(tick), pos: Some(pos), .. } if self.starting == 0 => {
-                self.record_note(slot, note, velocity, on, gate, tick, pos);
+            Feedback::Live { slot, note, velocity, on, gate, tick, pos, time, from } => {
+                if let Some(from) = from {
+                    self.perf_played(from, time);
+                }
+                if let (Some(tick), Some(pos), 0) = (tick, pos, self.starting) {
+                    self.record_note(slot, note, velocity, on, gate, tick, pos);
+                }
             }
             Feedback::Started { .. } => self.starting = self.starting.saturating_sub(1),
             // Playing without a loop stops at the song's end, unless
@@ -1507,7 +1530,7 @@ impl Core {
                     self.stop_state("engine");
                 }
             }
-            Feedback::Live { .. } | Feedback::Stopped { .. } | Feedback::BeatAnchor { .. } | Feedback::LfoAnchor { .. } => {}
+            Feedback::Stopped { .. } | Feedback::BeatAnchor { .. } | Feedback::LfoAnchor { .. } => {}
             Feedback::Moved { target, value } => {
                 if let Some(p) = self.by_target.get(&target).map(|i| &self.params[*i]) {
                     self.moving_next.insert(p.info.path.clone(), (value as f64 * 1e6).round() / 1e6);
@@ -2799,6 +2822,7 @@ impl Core {
             | Request::ReplicaPing(_)
             | Request::SessionPeers(_) => Err(RpcError::failed("handled by connection")),
             Request::ClockPing(p) => ok(self.clock_info(p.sent, self.timing.clock.now())),
+            Request::PerfEvent(p) => ok(self.perf_event(p, client, Some(user))?),
             Request::JamDelay(p) => ok(self.set_jam_delay(p.ms)?),
             Request::HistoryUndo(_)
             | Request::HistoryRedo(_)

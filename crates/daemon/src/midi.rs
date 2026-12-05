@@ -7,12 +7,51 @@ use fours_protocol::{DeviceProfile, MidiConnection};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use std::sync::Mutex;
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 const CLIENT: &str = "4S";
 
 pub struct MidiMessage {
     pub port: String,
     pub data: Vec<u8>,
+    /// When the driver received it (its timestamp, put on this process's
+    /// clock): a key hit while the daemon was busy still records where it
+    /// was hit (RFC 0014).
+    pub at: Instant,
+}
+
+/// Puts a driver's timestamps (microseconds from some origin of its own)
+/// on `Instant`s: the driver's clock plus the smallest lag seen between a
+/// stamp and its callback (a callback runs late, never early), let grow
+/// only slowly (a driver clock slower than ours) or at once after a lag
+/// over 20 ms beyond it (a driver whose clock restarted).
+struct DriverClock {
+    origin: Instant,
+    /// Nanoseconds since `origin` minus the driver's, at the smallest lag.
+    line: Option<i128>,
+    last: i128,
+}
+
+impl DriverClock {
+    fn new() -> Self {
+        Self { origin: Instant::now(), line: None, last: 0 }
+    }
+
+    fn at(&mut self, stamp_us: u64, now: Instant) -> Instant {
+        let arrived = now.saturating_duration_since(self.origin).as_nanos() as i128;
+        let measured = arrived - stamp_us as i128 * 1000;
+        let line = match self.line {
+            None => measured,
+            Some(old) => {
+                let later = old + (arrived - self.last).max(0) / 10_000;
+                if measured > later + 20_000_000 { measured } else { measured.min(later) }
+            }
+        };
+        self.line = Some(line);
+        self.last = arrived;
+        let ns = (stamp_us as i128 * 1000 + line).clamp(0, arrived);
+        self.origin + std::time::Duration::from_nanos(ns as u64)
+    }
 }
 
 struct Conn {
@@ -158,12 +197,14 @@ impl Midi {
             .find(|p| mi.port_name(p).ok().as_deref() == Some(&input_name))
             .ok_or_else(|| anyhow!("input port disappeared"))?;
         let port_name = input_name.clone();
+        let mut clock = DriverClock::new();
         let input = mi
             .connect(
                 &port,
                 "4S input",
-                move |_stamp, data, _| {
-                    let _ = tx.send(MidiMessage { port: port_name.clone(), data: data.to_vec() });
+                move |stamp, data, _| {
+                    let at = clock.at(stamp, Instant::now());
+                    let _ = tx.send(MidiMessage { port: port_name.clone(), data: data.to_vec(), at });
                 },
                 (),
             )
@@ -253,5 +294,33 @@ impl Midi {
                 tracing::warn!("MIDI send to {} failed: {e}", c.info.input);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A driver stamps each message when it got it; the callback runs
+    /// 1 to 6 ms later. A message is put at its stamp plus the smallest
+    /// lag seen (1 ms), not when its callback ran.
+    #[test]
+    fn driver_stamps_land_where_the_keys_were_hit() {
+        let mut c = DriverClock::new();
+        let origin = c.origin;
+        // The driver's clock starts 5 s before ours.
+        let driver = |ms: u64| (5_000 + ms) * 1000;
+        let lags = [3u64, 1, 6, 2, 5, 1, 4];
+        let mut last = None;
+        for (i, lag) in lags.iter().enumerate() {
+            let hit = 100 + i as u64 * 50;
+            let at = c.at(driver(hit), origin + Duration::from_millis(hit + lag));
+            last = Some((hit, at));
+        }
+        // From the second 1 ms lag on, every message lands 1 ms after its hit.
+        let (hit, at) = last.unwrap();
+        let off = at.duration_since(origin).as_secs_f64() * 1000.0 - hit as f64;
+        assert!((off - 1.0).abs() < 0.01, "{off} ms after the hit");
     }
 }

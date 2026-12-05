@@ -4,4 +4,9 @@ export type ReplicaPingParams = {
 /**
  * The round trip the bridge measured on its last ping, in ms.
  */
-rtt_ms: number | null, };
+rtt_ms: number | null, 
+/**
+ * Other players' performance events the bridge has played, and how
+ * many of them arrived after their playout time.
+ */
+events: bigint | null, late: bigint | null, };
