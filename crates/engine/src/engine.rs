@@ -45,6 +45,26 @@ const MAX_ACTIVE: usize = 64;
 /// Meter feedback rate.
 const METER_HZ: f32 = 30.0;
 
+/// Frames in a cell. The engine renders whole cells, aligned to its sample
+/// clock, whatever block sizes it is asked for (RFC 0014): its internal
+/// blocks end only at cell edges, ticks, and timed commands, so the same
+/// state and timed events render the same samples at any buffer size. It
+/// renders at most a cell ahead of what it hands out.
+pub const CELL: usize = 64;
+
+/// Most timed commands waiting to be applied.
+pub const MAX_TIMED: usize = 4096;
+
+/// Most handed-back objects waiting for the caller (`Engine::take_returned`)
+/// after timed commands removed or replaced them during a render.
+const MAX_RETURNED: usize = 64;
+
+/// A command to apply at a sample of the engine's session clock.
+pub struct Timed {
+    pub at: u64,
+    pub cmd: Command,
+}
+
 /// Where a parameter lives inside the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ParamTarget {
@@ -575,9 +595,22 @@ pub struct Engine {
     /// The sample being auditioned and the frame it is at (kept when done,
     /// to be handed back by the next `Preview`).
     preview: Option<(std::sync::Arc<[f32]>, usize)>,
-    /// Total samples rendered.
+    /// Total samples rendered: the session sample clock (for now the
+    /// engine's own, counted from its start: RFC 0014's authority epoch).
     pos: u64,
     meter_countdown: u32,
+    /// Timed commands by time (ties in the order they were scheduled),
+    /// and how many it holds (`MAX_TIMED`, unless an offline render made
+    /// room for more).
+    timed: std::collections::VecDeque<Timed>,
+    timed_room: usize,
+    /// Objects timed commands handed back, for `take_returned`.
+    returned: Vec<Returned>,
+    /// The cell last rendered (interleaved stereo), and how much of it has
+    /// been handed out.
+    cell: Vec<f32>,
+    cell_len: usize,
+    cell_read: usize,
 }
 
 impl Engine {
@@ -629,6 +662,72 @@ impl Engine {
             preview: None,
             pos: 0,
             meter_countdown: 0,
+            timed: std::collections::VecDeque::with_capacity(MAX_TIMED),
+            timed_room: MAX_TIMED,
+            returned: Vec::with_capacity(MAX_RETURNED),
+            cell: vec![0.0; CELL * 2],
+            cell_len: 0,
+            cell_read: 0,
+        }
+    }
+
+    /// The session sample the next cell starts at (what is rendered so
+    /// far; up to a cell ahead of what has been handed out).
+    pub fn session_sample(&self) -> u64 {
+        self.pos
+    }
+
+    /// Frames rendered but not yet handed out.
+    fn buffered(&self) -> usize {
+        self.cell_len - self.cell_read
+    }
+
+    /// Apply `cmd` at session sample `at` (its exact frame, while
+    /// rendering). Commands at the same sample apply in the order they
+    /// were scheduled. One due already applies now, unless earlier ones
+    /// due are still waiting (then after them, at the next cell); one that
+    /// finds the queue full applies now.
+    #[must_use]
+    pub fn schedule(&mut self, at: u64, cmd: Command, emit: &mut impl FnMut(Feedback)) -> Option<Returned> {
+        let waiting = self.timed.front().is_some_and(|t| t.at <= self.pos);
+        if (at <= self.pos && !waiting) || self.timed.len() >= self.timed_room {
+            return self.apply(cmd, emit);
+        }
+        let i = self.timed.partition_point(|t| t.at <= at);
+        self.timed.insert(i, Timed { at, cmd });
+        None
+    }
+
+    /// Make room for `n` timed commands, so none is applied early for want
+    /// of room. It allocates: only off the audio thread (offline renders).
+    pub fn reserve_timed(&mut self, n: usize) {
+        if n > self.timed_room {
+            self.timed.reserve(n - self.timed.len());
+            self.timed_room = n;
+        }
+    }
+
+    /// Apply every timed command still waiting, now, in order.
+    pub fn flush_timed(&mut self, emit: &mut impl FnMut(Feedback)) {
+        while let Some(t) = self.timed.pop_front() {
+            if let Some(r) = self.apply(t.cmd, emit) {
+                self.hand_back(r);
+            }
+        }
+    }
+
+    /// Something a timed command handed back while rendering, to be
+    /// dropped off the audio thread.
+    pub fn take_returned(&mut self) -> Option<Returned> {
+        self.returned.pop()
+    }
+
+    fn hand_back(&mut self, r: Returned) {
+        if self.returned.len() < MAX_RETURNED {
+            self.returned.push(r);
+        } else {
+            // Never free on the audio thread: leak instead.
+            std::mem::forget(r);
         }
     }
 
@@ -660,7 +759,10 @@ impl Engine {
         let tick_len = self.tick_len.max(1.0);
         // The last tick fired is `tick - 1`, `tick_len` samples before the
         // next one is due.
-        let back = (self.next_tick_at - self.pos as f64) / tick_len + self.output_latency * self.sr as f64 / tick_len;
+        // What is heard now went out `output_latency` ago, and the frames
+        // rendered but not handed out yet go out before anything new.
+        let delay = self.output_latency * self.sr as f64 + self.buffered() as f64;
+        let back = (self.next_tick_at - self.pos as f64) / tick_len + delay / tick_len;
         let tick = self.tick as f64 - self.count_in as f64 - back;
         if tick < 0.0 {
             return Some((tick, self.start_pos as f64 + tick));
@@ -1364,7 +1466,45 @@ impl Engine {
         let frames = out.len() / channels;
         let mut frame = 0;
         while frame < frames {
-            let mut n = (frames - frame).min(MAX_BLOCK);
+            if self.buffered() == 0 {
+                self.render_cell(emit);
+            }
+            let k = self.buffered().min(frames - frame);
+            let cell = &self.cell[self.cell_read * 2..(self.cell_read + k) * 2];
+            for (o, s) in out[frame * channels..(frame + k) * channels].chunks_exact_mut(channels).zip(cell.chunks_exact(2)) {
+                if channels == 1 {
+                    o[0] = 0.5 * (s[0] + s[1]);
+                } else {
+                    o[0] = s[0];
+                    o[1] = s[1];
+                    for x in &mut o[2..] {
+                        *x = 0.0;
+                    }
+                }
+            }
+            self.cell_read += k;
+            frame += k;
+        }
+    }
+
+    /// Render the next cell: blocks split at ticks and at timed commands,
+    /// which apply at their exact frames (before a tick at the same frame).
+    fn render_cell(&mut self, emit: &mut impl FnMut(Feedback)) {
+        (self.cell_len, self.cell_read) = (0, 0);
+        let mut cell = std::mem::take(&mut self.cell);
+        let mut frame = 0;
+        while frame < CELL {
+            while self.timed.front().is_some_and(|t| t.at <= self.pos) {
+                if let Some(t) = self.timed.pop_front()
+                    && let Some(r) = self.apply(t.cmd, emit)
+                {
+                    self.hand_back(r);
+                }
+            }
+            let mut n = CELL - frame;
+            if let Some(t) = self.timed.front() {
+                n = n.min((t.at - self.pos) as usize);
+            }
             if self.playing {
                 let until = (self.next_tick_at - self.pos as f64).ceil();
                 if until <= 0.0 {
@@ -1373,14 +1513,17 @@ impl Engine {
                 }
                 n = n.min(until as usize);
             }
-            self.render_block(&mut out[frame * channels..(frame + n) * channels], channels, n);
+            self.render_block(&mut cell[frame * 2..(frame + n) * 2], n);
             frame += n;
             self.pos += n as u64;
             self.tick_meters(n as u32, emit);
         }
+        self.cell = cell;
+        self.cell_len = CELL;
     }
 
-    fn render_block(&mut self, out: &mut [f32], channels: usize, n: usize) {
+    /// Render `n` frames of interleaved stereo into `out`.
+    fn render_block(&mut self, out: &mut [f32], n: usize) {
         self.moved_len = 0;
         self.modulate(n);
         self.automate();
@@ -1499,7 +1642,7 @@ impl Engine {
 
         let master_target = volume_to_gain(self.globals[MASTER_VOLUME]);
         let click_gain = 0.5 * volume_to_gain(self.globals[METRONOME_LEVEL].clamp(0.0, 1.0));
-        for (f, o) in out.chunks_exact_mut(channels).enumerate().take(n) {
+        for (f, o) in out.chunks_exact_mut(2).enumerate().take(n) {
             let m = self.master.next(master_target);
             let l = soft_clip(self.master_bus[f * 2] * m);
             let r = soft_clip(self.master_bus[f * 2 + 1] * m);
@@ -1519,16 +1662,8 @@ impl Engine {
                 }
                 _ => (0.0, 0.0),
             };
-            let (l, r) = ((l + c + pl).clamp(-1.0, 1.0), (r + c + pr).clamp(-1.0, 1.0));
-            if channels == 1 {
-                o[0] = 0.5 * (l + r);
-            } else {
-                o[0] = l;
-                o[1] = r;
-                for x in &mut o[2..] {
-                    *x = 0.0;
-                }
-            }
+            o[0] = (l + c + pl).clamp(-1.0, 1.0);
+            o[1] = (r + c + pr).clamp(-1.0, 1.0);
         }
     }
 
@@ -2099,5 +2234,24 @@ pub(crate) mod tests {
         let p = pos(&mut e);
         assert!((p - (768.0 + 1.92 - 9.6)).abs() < 2.0, "just after the wrap, heard before it: {p}");
     }
-}
 
+    /// Timed commands on one sample apply in the order they were scheduled,
+    /// at that sample, even when one is scheduled after the sample was
+    /// reached and an earlier one is still waiting at a cell's edge.
+    #[test]
+    fn timed_commands_keep_their_order_and_frame() {
+        let mut e = drum_engine();
+        let mut fb = vec![];
+        let on = |note| Command::NoteOn { slot: 0, note, velocity: 1.0, gate: false };
+        let _ = e.schedule(CELL as u64, on(36), &mut |f| fb.push(f));
+        let _ = e.schedule(100, on(42), &mut |f| fb.push(f));
+        let mut out = vec![0.0; CELL * 2];
+        e.render(&mut out, 2, &mut |f| fb.push(f));
+        // The first cell is out; the kick waits at its edge.
+        let _ = e.schedule(CELL as u64, on(38), &mut |f| fb.push(f));
+        e.render(&mut out, 2, &mut |f| fb.push(f));
+        let live: Vec<(u8, f64)> = fb.iter().filter_map(|f| if let Feedback::Live { note, time, on: true, .. } = f { Some((*note, *time)) } else { None }).collect();
+        let at = |frames: usize| frames as f64 / 48000.0;
+        assert_eq!(live, vec![(36, at(CELL)), (38, at(CELL)), (42, at(100))]);
+    }
+}

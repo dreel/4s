@@ -19,7 +19,7 @@ pub mod tb303;
 pub mod tr808;
 pub mod voices;
 
-pub use engine::{Command, Engine, Feedback, MASTER_CHAIN, ModRoute, ParamTarget, Placement, Returned};
+pub use engine::{CELL, Command, Engine, Feedback, MASTER_CHAIN, ModRoute, ParamTarget, Placement, Returned, Timed};
 pub use instrument::Instrument;
 pub use rt::{EngineLink, RETURN_CAPACITY, RtEngine};
 

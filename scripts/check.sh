@@ -19,5 +19,6 @@ echo "== assistant typecheck"; (cd ui && npm run -s typecheck:assistant)
 echo "== assistant tools and loop (headless daemon, fake API)"; node --test --test-reporter=dot ui/assistant/assistant.test.cjs
 echo "== gate tooling tests"; node --test --test-reporter=dot scripts/ci/*.test.mjs
 echo "== cli e2e"; scripts/e2e-cli.sh
+echo "== determinism e2e"; scripts/e2e-determinism.sh
 echo "== electron e2e"; (cd ui && npm run -s test:e2e)
 echo "all checks passed"

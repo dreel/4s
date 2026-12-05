@@ -22,6 +22,25 @@ multi-channel stereo mixer. Code: `crates/engine`.
 - `RtEngine` (`rt.rs`) wraps the engine for the audio thread. The control side
   talks to it only through lock-free SPSC ring buffers (`rtrb`): `Command`s
   in, `Feedback` out, and a return ring for removed instruments.
+- **Cells and timed commands** (RFC 0014). The engine renders in cells of
+  `CELL` = 64 frames aligned to its sample clock (its session clock; for
+  now counted from engine start), whatever block size the audio device or
+  an offline render asks for: it renders whole cells and hands them out,
+  so it runs at most a cell ahead (up to 1.3 ms at 48 kHz, which recording
+  counts as output latency). Inside a cell, blocks split only at ticks and
+  at **timed commands**: `Engine::schedule(at, cmd)` (or
+  `EngineLink::timed`) applies a command at session sample `at`, at its
+  exact frame and before a tick on the same frame; commands on the same
+  sample apply in the order they were scheduled. Untimed commands apply
+  at the next cell, as before at the next block. So the same state and
+  timed events render the same samples at any buffer size:
+  `4s render --block-size N --block-offset K` and
+  `scripts/e2e-determinism.sh` check it. Offline renders play `--input`
+  notes as timed commands. Blocks of at most 64 frames run the per-block
+  work (modulation, automation, each slot and effect) more often than
+  blocks up to `MAX_BLOCK` did; a 64-bar render of drums, an eight-note
+  poly chord, two LFO routes, a delay, and a reverb took the same time
+  before and after (about 1.2 s for 128 s of audio, release build).
 - **Adding and removing instruments.** The daemon builds the
   `Box<dyn Instrument>` on the control side and sends it in
   `Command::AddInstrument`. `RemoveInstrument` takes it out of its slot and
@@ -48,7 +67,7 @@ multi-channel stereo mixer. Code: `crates/engine`.
  303 "bass"  out ------------------> ch 3 "Bass"  (mono source)  ---+
 ```
 
-Per block of up to 256 frames (blocks also split at step boundaries):
+Per block of up to a cell (blocks also split at ticks and timed commands):
 
 1. Each instrument renders its outputs.
 2. Each routed output is summed into its channel with its own pan law:

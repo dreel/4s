@@ -188,10 +188,26 @@ pub struct OfflineRender {
     pub feedback: Vec<Feedback>,
 }
 
+/// How an offline render asks the engine for audio: in blocks of `size`
+/// frames, the first one `first` frames (when not 0), as an audio device
+/// with that buffer size would. The audio does not depend on it (RFC
+/// 0014); it is there to check that.
+#[derive(Clone, Copy, Debug)]
+pub struct Blocks {
+    pub size: usize,
+    pub first: usize,
+}
+
+impl Default for Blocks {
+    fn default() -> Self {
+        Blocks { size: 1024, first: 0 }
+    }
+}
+
 /// Render `bars` 4/4 bars (16 steps each, at the current tempo) from step 1,
 /// plus `tail` seconds, playing `input` notes at their times
-/// (sample-accurately).
-pub fn render_graph(spec: &RenderSpec, sample_rate: u32, bars: f64, tail: f64, input: &[LiveNote]) -> OfflineRender {
+/// (sample-accurately, as timed commands).
+pub fn render_graph(spec: &RenderSpec, sample_rate: u32, bars: f64, tail: f64, input: &[LiveNote], blocks: Blocks) -> OfflineRender {
     let mut engine = spec.build(sample_rate);
     let tempo = spec.globals[TEMPO].clamp(20.0, 300.0) as f64;
     let bar_secs = 4.0 * 60.0 / tempo;
@@ -199,37 +215,45 @@ pub fn render_graph(spec: &RenderSpec, sample_rate: u32, bars: f64, tail: f64, i
     let tail_frames = (tail.max(0.0) * sample_rate as f64).round() as usize;
     let total = play_frames + tail_frames;
 
-    // Note ons and offs by frame; a note's off before a later on at the
-    // same frame.
+    // Note ons and offs by frame, in one order whatever order the input
+    // came in.
     let at = |t: f64| ((t.max(0.0) * sample_rate as f64).round() as usize).min(total);
-    let mut cmds: Vec<(usize, bool, Command)> = Vec::new();
+    // On one frame: note offs, then the stop, then note ons.
+    let (off, stop, on) = (0u8, 1u8, 2u8);
+    let mut cmds: Vec<(usize, u8, u8, u8, Command)> = Vec::new();
     for n in input {
-        let on = Command::NoteOn { slot: n.slot, note: n.note, velocity: n.velocity, gate: false };
-        cmds.push((at(n.time), true, on));
-        cmds.push((at(n.time + n.duration.max(0.0)), false, Command::NoteOff { slot: n.slot, note: n.note }));
+        let note_on = Command::NoteOn { slot: n.slot, note: n.note, velocity: n.velocity, gate: false };
+        cmds.push((at(n.time), on, n.slot, n.note, note_on));
+        cmds.push((at(n.time + n.duration.max(0.0)), off, n.slot, n.note, Command::NoteOff { slot: n.slot, note: n.note }));
     }
-    cmds.push((play_frames, false, Command::Stop));
-    cmds.sort_by_key(|(f, on, _)| (*f, *on));
+    cmds.push((play_frames, stop, 0, 0, Command::Stop));
+    cmds.sort_by_key(|(f, kind, slot, note, _)| (*f, *kind, *slot, *note));
+    // Room for all of them, so dense input never applies early.
+    engine.reserve_timed(cmds.len());
 
     let mut fb = Vec::new();
     let mut samples = vec![0.0f32; total * 2];
+    // Play starts at the session's sample 0, so frames are session samples.
+    let start = engine.session_sample();
     let _ = engine.apply(Command::Play { count_in: 0 }, &mut |f| fb.push(f));
-    let mut frame = 0;
     let mut pending = cmds.into_iter().peekable();
-    while frame < total || pending.peek().is_some() {
-        while let Some((_, _, cmd)) = pending.next_if(|(f, _, _)| *f <= frame) {
-            let _ = engine.apply(cmd, &mut |f| fb.push(f));
-        }
-        let until = pending.peek().map(|(f, _, _)| *f).unwrap_or(total).min(frame + 1024).min(total);
-        if until <= frame {
-            if frame >= total {
-                break;
-            }
-            continue;
+    let mut frame = 0;
+    let mut block = if blocks.first > 0 { blocks.first } else { blocks.size.max(1) };
+    while frame < total {
+        let until = (frame + block).min(total);
+        // Everything the engine may render for this block (it renders up
+        // to a cell ahead) is scheduled before it.
+        while let Some((f, _, _, _, cmd)) = pending.next_if(|c| c.0 < until + crate::engine::CELL) {
+            let _ = engine.schedule(start + f as u64, cmd, &mut |f| fb.push(f));
         }
         engine.render(&mut samples[frame * 2..until * 2], 2, &mut |f| fb.push(f));
         frame = until;
+        block = blocks.size.max(1);
     }
+    for (f, _, _, _, cmd) in pending {
+        let _ = engine.schedule(start + f as u64, cmd, &mut |f| fb.push(f));
+    }
+    engine.flush_timed(&mut |f| fb.push(f));
 
     let feedback = fb.iter().filter(|f| matches!(f, Feedback::Step { .. } | Feedback::Live { .. })).copied().collect();
     let triggers = fb
@@ -378,7 +402,7 @@ mod tests {
         for s in [0, 4, 8, 12] {
             pattern[0][s] = STEP_ON;
         }
-        let r = render_graph(&drums_spec(pattern), 48000, 1.0, 0.0, &[]);
+        let r = render_graph(&drums_spec(pattern), 48000, 1.0, 0.0, &[], Blocks::default());
         assert_eq!(r.samples.len(), 48000 * 2 * 2); // 2s at 120 bpm, stereo
         assert_eq!(r.triggers.len(), 4);
         assert_eq!(r.triggers[0].instrument, "drums");
@@ -403,7 +427,7 @@ mod tests {
         set(&mut pattern, Voice::Cowbell, "---------------X");
         let mut spec = drums_spec(pattern);
         spec.globals[TEMPO] = 128.0;
-        let r = render_graph(&spec, 48000, 1.0, 0.0, &[]);
+        let r = render_graph(&spec, 48000, 1.0, 0.0, &[], Blocks::default());
         let mut hit_times: Vec<f64> = r.triggers.iter().map(|t| t.time).collect();
         hit_times.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
         let a = analyze(&r.samples, r.sample_rate);
@@ -422,7 +446,7 @@ mod tests {
             pattern[voice.index()][8] = STEP_ON;
             let mut spec = drums_spec(pattern);
             spec.instruments[0].params[voice.index() * VOICE_PARAMS + DECAY] = 1.0;
-            let r = render_graph(&spec, 48000, 1.0, 1.0, &[]);
+            let r = render_graph(&spec, 48000, 1.0, 1.0, &[], Blocks::default());
             let a = analyze(&r.samples, r.sample_rate);
             assert_eq!(a.onsets.len(), 2, "{voice:?}: {:?}", a.onsets);
         }
@@ -430,7 +454,7 @@ mod tests {
 
     #[test]
     fn silence_has_no_onsets() {
-        let r = render_graph(&drums_spec([[STEP_OFF; MAX_STEPS]; NUM_TRACKS]), 48000, 1.0, 0.0, &[]);
+        let r = render_graph(&drums_spec([[STEP_OFF; MAX_STEPS]; NUM_TRACKS]), 48000, 1.0, 0.0, &[], Blocks::default());
         let a = analyze(&r.samples, r.sample_rate);
         assert_eq!(a.peak, 0.0);
         assert!(a.onsets.is_empty());

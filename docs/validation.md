@@ -12,6 +12,7 @@ has been exercised through its real interface and the result observed.
 scripts/check.sh        # everything below, in order
 cargo test              # Rust unit/integration tests
 scripts/e2e-cli.sh      # headless 4sd driven only through the 4s CLI
+scripts/e2e-determinism.sh  # same audio at any buffer size (RFC 0014)
 cd ui && npm run test:e2e   # Electron app + real 4sd via Playwright
 ```
 
@@ -47,6 +48,12 @@ What exists today:
 Recording (RFC 0008) is checked offline with `4s render --input ...
 --record` (sample-accurate, so tick positions and quantize are exact) and
 live with `4s record` plus `4s key` in the CLI e2e and the Electron e2e.
+
+Determinism (RFC 0014): `scripts/e2e-determinism.sh` renders one project
+(drums, a noisy poly, free, synced, and sample-and-hold LFOs, a delay,
+swing) with live input at block sizes 64, 256, 1024, odd sizes, and
+shifted block starts (`4s render --block-size N --block-offset K`), and
+checks every WAV is bit-identical.
 
 Not yet: golden renders, spectral checks, multi-daemon tests (no bridge yet),
 latency/jitter injection.

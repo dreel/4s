@@ -296,6 +296,13 @@ enum Cmd {
         to: Option<String>,
         #[command(flatten)]
         settings: RecordArgs,
+        /// Ask the engine for this many frames at a time, as an audio
+        /// device would (the audio must not change; RFC 0014).
+        #[arg(long)]
+        block_size: Option<u32>,
+        /// Frames in the first block, shifting where later blocks start.
+        #[arg(long)]
+        block_offset: Option<u32>,
     },
     /// Project files.
     Project {
@@ -1700,7 +1707,7 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
             }),
             Request::EventsUnsubscribe(e),
         ],
-        Cmd::Render { bars, tail, out, sample_rate, from, metronome, input, record, to, settings } => {
+        Cmd::Render { bars, tail, out, sample_rate, from, metronome, input, record, to, settings, block_size, block_offset } => {
             let record = (*record || to.is_some()).then(|| settings.params(None, to.clone())).transpose()?;
             vec![Request::RenderOffline(RenderParams {
                 bars: Some(*bars),
@@ -1711,6 +1718,8 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
                 metronome: metronome.then_some(true),
                 input: input.as_deref().map(parse_input).transpose()?,
                 record,
+                block_size: *block_size,
+                block_offset: *block_offset,
             })]
         }
         Cmd::Project { cmd } => match cmd {

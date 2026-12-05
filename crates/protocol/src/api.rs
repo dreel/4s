@@ -1324,6 +1324,15 @@ pub struct RenderParams {
     /// clip it would leave; the project is not changed.
     #[serde(default)]
     pub record: Option<RecordParams>,
+    /// Frames the engine is asked for at a time, as an audio device with
+    /// this buffer size would (default 1024, 1..8192). The audio is the
+    /// same at any size (RFC 0014); this is there to check that.
+    #[serde(default)]
+    pub block_size: Option<u32>,
+    /// Frames in the first block (default: a whole block), shifting where
+    /// every later block starts.
+    #[serde(default)]
+    pub block_offset: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
