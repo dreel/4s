@@ -104,7 +104,10 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 - (2026-12-05, RFC 0014 phase 1) free LFOs re-anchor their phase when
   their rate changes (`modulator.rs`, `Lfo::anchor`); the anchor is engine
   state, so phase 2's snapshot must carry it (or rate changes must be
-  timed) for a joining replica's free LFOs to match.
+  timed) for a joining replica's free LFOs to match. The same holds for a
+  device added live: `AddModulator` and its `SetParam`s
+  (`core/devices.rs`) can land in different cells, so its first advance
+  anchors at the default rate and the set rate re-anchors later.
 
 - (2026-12-05, RFC 0014 phase 1) live MIDI: notes from a device still play
   and record at the next cell after the core thread forwards them, not by

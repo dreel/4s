@@ -258,7 +258,7 @@ mod tests {
         let mut late = free(0.5);
         late.advance(64, &ctx(0.0, 999 * 37));
         assert_eq!(early.output(0), late.output(0));
-        // Twice the rate from here: no jump at the change.
+        // A faster rate from here: no jump at the change.
         let before = early.output(0);
         early.set_param(2, 0.6);
         early.advance(1, &ctx(0.0, 999 * 37));

@@ -84,6 +84,11 @@ check "the take a render leaves does not depend on them either" "same take" pyth
 import json
 a, b = (json.load(open('$TMP/' + n + '.json'))['recorded'] for n in ('b1024', 'b100o37'))
 print('same take' if a == b and a else f'{a} vs {b}')"
+check "a render reports nothing past its end" "all before the end" python3 -c "
+import json, subprocess
+r = json.loads(subprocess.check_output(['$BIN/4s', '--json', 'render', '--bars', '1', '--block-size', '1000', '--out', 'renders/end.wav']))
+late = [t['time'] for t in r['triggers'] if t['time'] >= r['duration']]
+print('all before the end' if r['triggers'] and not late else late)"
 check "block sizes out of range are refused" "block_size must be 1..8192" "$BIN/4s" render --block-size 0
 
 # A note's noise comes from the instrument, the note, and when it starts,
