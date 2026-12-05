@@ -465,7 +465,7 @@ New methods (each with a CLI command, per API parity):
 
 | Method | CLI | Purpose |
 |--------|-----|---------|
-| `replica.join` | `4s jam join <url>` (and `4s daemon start --join <url>` as a shortcut) | This daemon joins another authority and becomes its bridge; returns a snapshot. Refuses while the local project has unsaved changes, like `project.load` (`--force` to discard). Only local clients may call it, since it makes the daemon connect to a URL the caller gives. |
+| `replica.join` | `4s jam join <url>` (and `4s daemon start --join <url>` as a shortcut) | This daemon joins another authority and becomes its bridge; returns a snapshot. Refuses while the local project has unsaved changes, like `4s journal replay` (`--force` to discard). Only local clients may call it, since it makes the daemon connect to a URL the caller gives. |
 | `replica.leave` | `4s jam leave` | Back to being its own authority, keeping the current state. |
 | `replica.status` | `4s jam` | Role, authority, seq, hash agreement, clock offset, pending ops. |
 | `replica.resync` | `4s jam resync` | Force a fresh snapshot. |
