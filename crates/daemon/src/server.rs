@@ -228,12 +228,9 @@ async fn handle_text(
             Ok(json!({}))
         }
         Request::ReplicaStatus(_) => Ok(serde_json::to_value(daemon.jam.status(core)).unwrap()),
+        // Local clients only: refused above.
         Request::ReplicaJoin(p) => {
-            if !conn.local {
-                Err(RpcError::failed("only a client on this machine can make it join a jam"))
-            } else {
-                daemon.jam.join(core, p.url, p.token, p.force.unwrap_or(false)).map(|i| serde_json::to_value(i).unwrap())
-            }
+            daemon.jam.join(core, p.url, p.token, p.force.unwrap_or(false)).map(|i| serde_json::to_value(i).unwrap())
         }
         Request::ReplicaLeave(_) => daemon.jam.leave(core).map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaResync(_) => daemon.jam.resync(core).map(|i| serde_json::to_value(i).unwrap()),

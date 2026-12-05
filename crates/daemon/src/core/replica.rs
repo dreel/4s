@@ -370,6 +370,7 @@ impl Core {
         }
         let r = &mut self.replica;
         r.role = Role::Bridge;
+        r.seq = 0;
         r.replicating = false;
         r.followed = None;
         r.hashes.clear();

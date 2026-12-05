@@ -136,11 +136,15 @@ impl Jam {
             return Err(RpcError::invalid("the authority's URL starts with ws:// (e.g. ws://studio.local:4440)"));
         }
         {
+            // The core before the link, as everywhere (a closing
+            // connection holds the core while it asks the link).
+            let mut c = core.lock().unwrap();
             let mut link = self.link.lock().unwrap();
             if link.is_some() {
                 return Err(RpcError::failed("already in a jam: `4s jam leave` first"));
             }
-            core.lock().unwrap().replica_become_bridge(force)?;
+            c.replica_become_bridge(force)?;
+            drop(c);
             let (ctl, rx) = mpsc::unbounded_channel();
             let (confirmed_tx, confirmed) = watch::channel(0);
             let status = Arc::new(Mutex::new(LinkStatus::default()));
@@ -260,7 +264,7 @@ impl Jam {
         tokio::time::timeout(ANSWER_WAIT, rx)
             .await
             .map_err(|_| RpcError::failed("the jam's authority did not answer in time"))?
-            .map_err(|_| RpcError::failed("this daemon left the jam"))?
+            .map_err(|_| RpcError::failed("the jam's authority disconnected before it answered"))?
     }
 
     // ---- an authority's bridges ---------------------------------------------

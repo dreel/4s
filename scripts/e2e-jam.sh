@@ -139,8 +139,10 @@ check "the lossy link dropped and resumed from its last op, without snapshots" "
 import json, os, subprocess
 drops = open('$TMP/c/logs/4sd.log').read().count('simulated loss')
 s = json.loads(subprocess.check_output(['$BIN', '--json', 'jam'], env=dict(os.environ, FOURS_DATA_DIR='$TMP/c')))
-print(f'{drops} drops, resyncs {s[\"resyncs\"]}' if drops else 'no drops')"
+print(f'{drops} drops, resyncs {s[\"resyncs\"]}')"
 check "and renders match" "identical" renders_match a b c
+check "a resync takes a fresh snapshot" "resyncs 1" sh -c "FOURS_DATA_DIR=$TMP/b $BIN jam resync >/dev/null; sleep 1; FOURS_DATA_DIR=$TMP/b $BIN jam"
+check "and the bridges still agree" "agree at seq" agree a b c
 
 # A bridge refuses what it cannot do yet.
 check "a bridge does not load projects" "plays the authority's project" on b project load nope
