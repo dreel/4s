@@ -42,6 +42,9 @@ pub fn log_path(data_dir: &Path) -> PathBuf {
 
 pub fn read_runtime(data_dir: &Path) -> Option<DaemonInfo> {
     let s = std::fs::read_to_string(data_dir.join(RUNTIME_FILE)).ok()?;
+    // A daemon started before RFC 0014 says role "engine" (now
+    // "authority"); it must still be found, to stop or restart it.
+    let s = s.replace("\"role\": \"engine\"", "\"role\": \"authority\"");
     serde_json::from_str(&s).ok()
 }
 
@@ -199,7 +202,7 @@ mod tests {
             version: "0".into(),
             protocol_version: 1,
             url: "ws://127.0.0.1:1".into(),
-            role: fours_protocol::Role::Engine,
+            role: fours_protocol::Role::Authority,
             data_dir: dir.to_string_lossy().into(),
             log_file: None,
             started_at: 0.0,

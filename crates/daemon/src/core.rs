@@ -14,6 +14,7 @@ mod devices;
 mod grid;
 mod lanes;
 pub(crate) mod record;
+pub(crate) mod replica;
 mod samples;
 mod seats;
 mod sources;
@@ -192,6 +193,8 @@ pub struct Core {
     /// project new/load/import): the journal seq and the project then.
     segment_seq: u64,
     segment_base: ProjectFile,
+    /// This daemon's place in a jam (RFC 0014, `replica.rs`).
+    replica: replica::Replica,
 }
 
 /// An open `history.group_begin` on one connection.
@@ -282,6 +285,7 @@ impl Core {
             history: History::default(),
             segment_seq: 0,
             segment_base: default_project(),
+            replica: replica::Replica::new(),
         };
         core.rebuild_params();
         core.apply_project_file(&default_project(), "engine").expect("default project applies");
@@ -1984,6 +1988,7 @@ impl Core {
 
     fn journal_push(&mut self, entry: JournalEntry, origin: &str) {
         self.emit(origin, Event::Journal { entry: entry.clone() });
+        self.replica_entry(&entry, origin);
         self.journal.push(entry);
     }
 
@@ -2753,7 +2758,12 @@ impl Core {
             | Request::RenderOffline(_)
             | Request::SampleAnalyze(_)
             | Request::DaemonInfo(_)
-            | Request::DaemonShutdown(_) => Err(RpcError::failed("handled by connection")),
+            | Request::DaemonShutdown(_)
+            | Request::ReplicaStatus(_)
+            | Request::ReplicaFollow(_)
+            | Request::ReplicaSubmit(_)
+            | Request::ReplicaPing(_)
+            | Request::SessionPeers(_) => Err(RpcError::failed("handled by connection")),
             Request::HistoryUndo(_)
             | Request::HistoryRedo(_)
             | Request::HistoryGet(_)

@@ -116,6 +116,11 @@ pub struct HelloParams {
     /// Match a seat by `user` (default true). False stays unseated.
     #[serde(default)]
     pub auto_seat: Option<bool>,
+    /// What the client is: a daemon joining as a bridge says `bridge`
+    /// (RFC 0014). Omitted for ordinary clients. Informational: nothing
+    /// is refused by it yet.
+    #[serde(default)]
+    pub role: Option<Role>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -130,6 +135,147 @@ pub struct HelloResult {
     /// (`seat.claim`), create one (`seat.create`), or ignore
     /// (`seat.create` with `saved: false`).
     pub choose_seat: bool,
+}
+
+// ---- jamming (RFC 0014) ---------------------------------------------------
+
+/// This daemon's place in a jam.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaInfo {
+    pub role: Role,
+    /// The authority a bridge follows.
+    pub url: Option<String>,
+    /// A bridge's link to its authority is up (an authority: always).
+    pub connected: bool,
+    /// The last op applied (a bridge) or sent (an authority): the seq the
+    /// hash is at.
+    pub seq: u64,
+    /// The replicated state's hash (`journal` digest of the state bridges
+    /// replicate, sample files left out until they travel too).
+    pub hash: String,
+    /// The last hash a bridge checked against its authority's: the seq,
+    /// and whether they matched.
+    pub checked: Option<u64>,
+    pub agree: Option<bool>,
+    /// A bridge's edits sent to the authority and not yet applied here.
+    pub pending: u32,
+    /// Snapshots a bridge took after joining (gaps, mismatches, reconnects
+    /// too old to catch up from ops).
+    pub resyncs: u32,
+    /// Bridges following an authority.
+    pub peers: u32,
+    /// Why a bridge's link last failed, while it retries.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaFollowParams {
+    /// The authority's epoch a bridge followed before (from an earlier
+    /// `replica.follow`); with `since`, the ops after it are enough.
+    #[serde(default)]
+    pub epoch: Option<String>,
+    /// The last op the bridge applied. Omitted: a snapshot.
+    #[serde(default)]
+    pub since: Option<u64>,
+}
+
+/// What a bridge needs to catch up: a snapshot, or the ops it missed.
+/// Either way, `replica_op` events follow on the connection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaFollowResult {
+    /// Changes when the authority restarts: ops from another epoch do not
+    /// follow on.
+    pub epoch: String,
+    /// The seq of the last op the snapshot or `ops` include.
+    pub seq: u64,
+    /// The replicated state's hash: of the snapshot, or at `seq` after
+    /// the ops. (A snapshot is the state now, which is the state at `seq`
+    /// unless something changed without an op; the next op carries that.)
+    pub hash: String,
+    pub snapshot: Option<ReplicaSnapshot>,
+    pub ops: Vec<ReplicaOp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaSnapshot {
+    pub project: ProjectFile,
+    pub playing: bool,
+    /// Where play starts from (`transport.locate`).
+    pub locate: u32,
+    /// The bridges following the authority.
+    pub peers: Vec<Peer>,
+}
+
+/// A request a bridge forwards for one of its own clients.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaSubmitParams {
+    /// Unique among every bridge's requests (a bridge uses its own run's
+    /// id plus a counter): the authority keeps answers by it alone, so a
+    /// request sent again after a reconnect runs once.
+    pub op: String,
+    /// The bridge's client (its own connection id): its seat, held undo
+    /// group, and notes on the authority.
+    pub client: String,
+    /// The client's name, for the journal's origin.
+    pub origin: String,
+    /// The client's user: always named, so it is never taken for the
+    /// authority host's.
+    pub user: String,
+    /// The seat the client asked for at hello, if any.
+    #[serde(default)]
+    pub seat: Option<String>,
+    /// The request, as `{"method", "params"}`.
+    #[serde(default)]
+    #[ts(type = "unknown")]
+    pub request: Option<serde_json::Value>,
+    /// The client went away: end its undo group and seat.
+    #[serde(default)]
+    pub close: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaSubmitResult {
+    /// The last op after the request: the bridge answers its client once
+    /// it has applied it.
+    pub seq: u64,
+    #[ts(type = "unknown")]
+    pub result: Option<serde_json::Value>,
+    pub error: Option<ReplicaError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaError {
+    pub code: i32,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaPingParams {
+    /// The round trip the bridge measured on its last ping, in ms.
+    #[serde(default)]
+    pub rtt_ms: Option<f64>,
+}
+
+/// A bridge following this daemon (or, on a bridge, its authority).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct Peer {
+    /// The bridge's connection name.
+    pub name: String,
+    /// The bridge host's user.
+    pub user: Option<String>,
+    /// Where each of its clients sits on the authority: `user@seat`.
+    pub clients: Vec<String>,
+    /// Round trip to the authority, in ms, as the bridge last measured it.
+    pub rtt_ms: Option<f64>,
+    /// Seconds since it followed.
+    pub connected: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct PeersResult {
+    /// The authority these are the peers of (on a bridge: its URL).
+    pub authority: Option<String>,
+    pub peers: Vec<Peer>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -1626,6 +1772,19 @@ api! {
     DaemonInfo = "daemon.info" (Empty) -> DaemonInfo;
     /// Shut the daemon down gracefully (responds first, then exits).
     DaemonShutdown = "daemon.shutdown" (Empty) -> Empty;
+
+    /// Where this daemon is in a jam (RFC 0014): authority or bridge, the
+    /// seq and hash of its replicated state, and its link.
+    ReplicaStatus = "replica.status" (Empty) -> ReplicaInfo;
+    /// Bridge to authority: catch up (a snapshot or the ops since a seq)
+    /// and receive `replica_op` and `replica_hash` events from now on.
+    ReplicaFollow = "replica.follow" (ReplicaFollowParams) -> ReplicaFollowResult;
+    /// Bridge to authority: run a request for one of the bridge's clients.
+    ReplicaSubmit = "replica.submit" (ReplicaSubmitParams) -> ReplicaSubmitResult;
+    /// Bridge to authority: a keepalive that reports the bridge's RTT.
+    ReplicaPing = "replica.ping" (ReplicaPingParams) -> Empty;
+    /// The bridges in this jam: who, where they sit, and their RTT.
+    SessionPeers = "session.peers" (Empty) -> PeersResult;
 }
 
 /// Build a `Request` from a method name and JSON params (missing/null params
@@ -1655,7 +1814,13 @@ impl Method {
             Hello | StateGet | EventsSubscribe | EventsUnsubscribe | ParamList | ParamGet
             | InstrumentTypes | InstrumentList | PatternGet | PatternGetNotes | HistoryGet
             | JournalGet | JournalExport | ControllerGet | MidiPorts | ProjectList | RenderOffline
-            | EngineStatus | DaemonInfo | DaemonShutdown | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop => true,
+            | EngineStatus | DaemonInfo | DaemonShutdown
+            // The jam's own: not project state. Listed here only so they
+            // are not journaled themselves: `replica.submit` runs any edit
+            // (journaled when it runs), so this list is no allow-list for
+            // it (the assistant refuses `replica.*`).
+            | ReplicaStatus | ReplicaFollow | ReplicaSubmit
+            | ReplicaPing | SessionPeers | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop => true,
             ParamSet | TransportPlay | TransportStop | TransportRecord | TransportLocate | ClipNew
             | ClipDuplicate | ClipRename | ClipDelete | ClipSelect | ClipLaunch | SongPlace | SongRemove
             | SongMove | SongBack
@@ -1707,6 +1872,11 @@ impl Method {
                 // Files, not project state, and not journaled (a load of the
                 // stored file is).
                 | SampleUpload
+                | ReplicaStatus
+                | ReplicaFollow
+                | ReplicaSubmit
+                | ReplicaPing
+                | SessionPeers
         )
     }
 }

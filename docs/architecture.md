@@ -41,9 +41,10 @@ The core Rust binary and the single source of truth. It owns:
 The real-time audio thread must stay lock-free and allocation-free. Control
 changes reach it through message queues; it reports back the same way.
 
-The same binary runs in one of two roles: **engine** (everything above) or
-**bridge** (local devices plus a proxy to a remote engine, no audio). See
-[topology.md](topology.md).
+The same binary runs in one of two roles: **authority** (everything above;
+`Role::Authority`, called the engine before RFC 0014) or **bridge**. RFC
+0014 makes a bridge a replica that follows an authority and renders its
+own audio. See [topology.md](topology.md).
 
 ### CLI (`4s`, working name)
 

@@ -103,11 +103,35 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   state on a fresh note, or derive it from session time like the LFOs.
 - (2026-12-05, RFC 0014 phase 1) free LFOs re-anchor their phase when
   their rate changes (`modulator.rs`, `Lfo::anchor`); the anchor is engine
-  state, so phase 2's snapshot must carry it (or rate changes must be
-  timed) for a joining replica's free LFOs to match. The same holds for a
-  device added live: `AddModulator` and its `SetParam`s
+  state, so the jam's snapshot must carry it (or rate changes must be
+  timed) for a joining replica's free LFOs to match. Phase 2's snapshot
+  does not yet: the anchor is a position on the authority's session clock,
+  which a bridge can map only after phase 3's clock sync. The same holds
+  for a device added live: `AddModulator` and its `SetParam`s
   (`core/devices.rs`) can land in different cells, so its first advance
   anchors at the default rate and the set rate re-anchors later.
+- (2026-12-05, #69 review) the synced LFOs' `beat_anchor` (`engine.rs`,
+  `modulate`) also moves when the tempo changes while stopped, so the
+  jam's snapshot must carry it too (with the free-LFO anchor above, in
+  phase 3).
+- (2026-12-05, #69 review) sample and hold: `held(k, cycle)`
+  (`modulator.rs`) hashes only the LFO's index and the cycle, so two lfo
+  devices with the same settings move in lockstep. Seed each modulator
+  from its device id, as `instrument::make` does with `dsp::id_seed`.
+- (2026-12-05, #69 review) offline renders trim steps and triggers past
+  their end (`offline.rs`), but not the `Live` feedback of an input note
+  clamped to the render's end, so a take can hold a note that starts at
+  the very end.
+- (2026-12-05, part 1 review) jam hashes: `replica_tick` sends no hash
+  while the replicated state has changed without a journal entry (none
+  known today: the transport stops only on request), so checks would pause
+  until the next edit. If the daemon ever changes it on its own (a song
+  end that stops), emit an op for it.
+- (2026-12-05, RFC 0014 phase 2) jam cost: while bridges follow, the
+  authority builds the whole replicated doc after every journal entry to
+  diff it (`Core::replica_entry`), and a bridge hashes it after every op.
+  Fine for projects this size; diff only the keys a request touched if it
+  shows up in profiles.
 
 - (2026-12-05, RFC 0014 phase 1) live MIDI: notes from a device still play
   and record at the next cell after the core thread forwards them, not by

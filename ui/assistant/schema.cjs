@@ -47,7 +47,7 @@ const TRANSPORT = ["transport.play", "transport.stop", "transport.locate"];
 /** Whole namespaces the assistant never calls: the connection, the
  * daemon, the project file (new, load, import, save), and undo history
  * (the panel wraps each turn in an undo group itself). */
-const REFUSED_PREFIXES = ["session.", "events.", "daemon.", "project.", "history."];
+const REFUSED_PREFIXES = ["session.", "events.", "daemon.", "project.", "history.", "replica."];
 /** Read-only in the daemon's sense (not journaled) but not for the
  * assistant: they hand out the whole session, write files on the engine
  * host, or render to a path (the `listen` tool will render to a temporary

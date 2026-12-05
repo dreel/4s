@@ -428,6 +428,15 @@ enum Cmd {
         #[arg(long, conflicts_with_all = ["since", "for_user"])]
         follow: bool,
     },
+    /// Jamming (RFC 0014): where this daemon is in a jam. With no
+    /// subcommand, its role, the seq and hash of its replicated state, and
+    /// whether that agrees with the authority's.
+    Jam {
+        #[command(subcommand)]
+        cmd: Option<JamCmd>,
+    },
+    /// The bridges in this jam: who, where their clients sit, and RTT.
+    Peers,
     /// Call any RPC method with JSON params.
     Call { method: String, params: Option<String> },
     /// List all RPC methods.
@@ -782,6 +791,32 @@ enum Level {
     Off,
     On,
     Accent,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum JamCmd {
+    /// Debugging: follow this daemon as a bridge would, and print the
+    /// snapshot or the ops since a seq.
+    #[command(hide = true)]
+    Follow {
+        #[arg(long)]
+        since: Option<u64>,
+        #[arg(long)]
+        epoch: Option<String>,
+    },
+    /// Debugging: have this authority run a request as a bridge's client
+    /// would (an op id sent twice runs once).
+    #[command(hide = true)]
+    Submit {
+        op: String,
+        method: String,
+        params: Option<String>,
+        #[arg(long, default_value = "cli")]
+        client: String,
+    },
+    /// Debugging: a bridge's keepalive.
+    #[command(hide = true)]
+    Ping,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -2016,6 +2051,28 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
             limit: Some(*limit),
             user: for_user.clone(),
         })],
+        Cmd::Jam { cmd } => vec![match cmd {
+            None => Request::ReplicaStatus(e),
+            Some(JamCmd::Follow { since, epoch }) => {
+                Request::ReplicaFollow(ReplicaFollowParams { epoch: epoch.clone(), since: *since })
+            }
+            Some(JamCmd::Submit { op, method, params, client }) => {
+                let p = params.as_deref().map(serde_json::from_str::<Value>).transpose()?;
+                let req = parse_request(method, p).map_err(|e| anyhow!(e))?;
+                let user = std::env::var("FOURS_USER").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "cli".into());
+                Request::ReplicaSubmit(ReplicaSubmitParams {
+                    op: op.clone(),
+                    client: client.clone(),
+                    origin: "cli".into(),
+                    user,
+                    seat: None,
+                    request: Some(serde_json::to_value(req)?),
+                    close: false,
+                })
+            }
+            Some(JamCmd::Ping) => Request::ReplicaPing(ReplicaPingParams::default()),
+        }],
+        Cmd::Peers => vec![Request::SessionPeers(e)],
         Cmd::Call { method, params } => {
             let p = params.as_deref().map(serde_json::from_str::<Value>).transpose()?;
             vec![parse_request(method, p).map_err(|e| anyhow!(e))?]
@@ -2544,6 +2601,30 @@ fn print_history(h: &HistoryInfo) {
     }
 }
 
+fn print_jam(i: &ReplicaInfo) {
+    match (i.role, &i.url) {
+        (Role::Bridge, Some(url)) => println!(
+            "bridge of {url} ({})",
+            if i.connected { "connected".to_string() } else { format!("reconnecting: {}", i.error.as_deref().unwrap_or("?")) }
+        ),
+        (Role::Bridge, None) => println!("bridge"),
+        (Role::Authority, _) => println!(
+            "authority ({} bridge{})",
+            i.peers,
+            if i.peers == 1 { "" } else { "s" }
+        ),
+    }
+    let check = match (i.checked, i.agree) {
+        (Some(s), Some(true)) => format!("  agrees with the authority at {s}"),
+        (Some(s), Some(false)) => format!("  DIFFERS from the authority at {s}"),
+        _ => String::new(),
+    };
+    println!("seq {}  hash {}{check}", i.seq, i.hash);
+    if i.role == Role::Bridge {
+        println!("pending {}  resyncs {}", i.pending, i.resyncs);
+    }
+}
+
 fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
     let last = results.last().cloned().unwrap_or(Value::Null);
     if json {
@@ -2737,6 +2818,45 @@ fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
             }
         }
         Cmd::History => print_history(&serde_json::from_value(last)?),
+        Cmd::Jam { cmd: Some(JamCmd::Follow { .. }) } => {
+            let r: ReplicaFollowResult = serde_json::from_value(last)?;
+            println!("epoch {}  seq {}  hash {}", r.epoch, r.seq, r.hash);
+            match &r.snapshot {
+                Some(s) => println!(
+                    "snapshot: {} instruments, {} channels, {}, locate {}",
+                    s.project.instruments.len(),
+                    s.project.channels.len(),
+                    if s.playing { "playing" } else { "stopped" },
+                    s.locate
+                ),
+                None => println!("{} ops", r.ops.len()),
+            }
+            for op in &r.ops {
+                let keys: Vec<&str> = op.changes.iter().map(|c| c.key.as_str()).collect();
+                println!("#{} {} {} ({}): {}", op.seq, op.user, op.method, op.origin, keys.join(" "));
+            }
+        }
+        Cmd::Jam { cmd: Some(JamCmd::Submit { .. } | JamCmd::Ping) } => println!("{}", serde_json::to_string_pretty(&last)?),
+        Cmd::Jam { .. } => print_jam(&serde_json::from_value(last)?),
+        Cmd::Peers => {
+            let r: PeersResult = serde_json::from_value(last)?;
+            if let Some(a) = &r.authority {
+                println!("authority: {a}");
+            }
+            if r.peers.is_empty() {
+                println!("(no bridges)");
+            }
+            for p in &r.peers {
+                let rtt = p.rtt_ms.map(|r| format!("{r:.1} ms")).unwrap_or_else(|| "-".into());
+                let clients = if p.clients.is_empty() { "no clients yet".into() } else { p.clients.join(" ") };
+                println!(
+                    "{}  user {}  rtt {rtt}  for {:.0} s  {clients}",
+                    p.name,
+                    p.user.as_deref().unwrap_or("-"),
+                    p.connected
+                );
+            }
+        }
         Cmd::Journal { cmd: Some(JournalCmd::Export { out, format }), .. } => {
             let r: Recording = serde_json::from_value(last)?;
             let text = match format {
@@ -3324,6 +3444,8 @@ mod tests {
             "batch []", "record", "record --off",
             "metronome on", "render --record --input 0.5:C2",
             "midi models", "midi layout mpk --apply",
+            "jam", "jam follow --since 3",
+            "jam submit op1 state.get", "jam ping", "peers",
         ];
         let mut covered: BTreeSet<&str> = commands.iter().flat_map(|c| methods_for(c)).collect();
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/fixtures/project-v2.json");

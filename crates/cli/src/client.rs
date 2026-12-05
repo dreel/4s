@@ -48,6 +48,7 @@ impl Client {
             user: seating.user.clone(),
             seat: seating.seat.clone(),
             auto_seat: Some(seating.auto),
+            role: None,
         }))
         .await?;
         Ok(c)

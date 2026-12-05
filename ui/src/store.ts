@@ -218,6 +218,7 @@ client.onConnect = async () => {
     user: launch.user,
     seat: null,
     auto_seat: true,
+    role: null,
   });
   app.set({ clientId: hello.client_id, choosingSeat: hello.choose_seat });
   buffered = [];
