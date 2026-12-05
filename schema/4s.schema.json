@@ -3152,6 +3152,9 @@
     "daemon.info",
     "daemon.shutdown",
     "replica.status",
+    "replica.join",
+    "replica.leave",
+    "replica.resync",
     "replica.follow",
     "replica.submit",
     "replica.ping",
@@ -5516,6 +5519,34 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "ReplicaJoinParams": {
+        "properties": {
+          "force": {
+            "default": null,
+            "description": "Join even though this daemon's project has unsaved changes (the\nauthority's project replaces it).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "token": {
+            "default": null,
+            "description": "The authority's `--token`, if it has one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "The authority's WebSocket URL, e.g. `ws://studio.local:4440`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
         "type": "object"
       },
       "ReplicaPingParams": {
@@ -8450,6 +8481,57 @@
         "properties": {
           "method": {
             "const": "replica.status",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Join another daemon's jam as a bridge: its project replaces this\none, and this daemon's clients' edits go there. Local clients only;\nrefused with unsaved changes unless `force`.",
+        "properties": {
+          "method": {
+            "const": "replica.join",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/ReplicaJoinParams"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Leave the jam: a bridge becomes its own authority again, keeping\nthe state it has.",
+        "properties": {
+          "method": {
+            "const": "replica.leave",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Take a fresh snapshot from the authority.",
+        "properties": {
+          "method": {
+            "const": "replica.resync",
             "type": "string"
           },
           "params": {

@@ -795,6 +795,25 @@ enum Level {
 
 #[derive(Subcommand, Debug, Clone)]
 enum JamCmd {
+    /// Join the jam of the authority at a URL (e.g. ws://studio.local:4440):
+    /// this daemon becomes a bridge, its project replaced by the
+    /// authority's, and its clients' edits go there.
+    Join {
+        /// The authority's URL.
+        #[arg(value_name = "URL")]
+        authority: String,
+        /// Join even with unsaved changes here (they are replaced).
+        #[arg(long)]
+        force: bool,
+        /// The authority's token, if it was started with one.
+        #[arg(long, env = "FOURS_JOIN_TOKEN")]
+        authority_token: Option<String>,
+    },
+    /// Leave the jam: this daemon is its own authority again, keeping the
+    /// state it has.
+    Leave,
+    /// Take a fresh snapshot from the authority.
+    Resync,
     /// Debugging: follow this daemon as a bridge would, and print the
     /// snapshot or the ops since a seq.
     #[command(hide = true)]
@@ -2053,6 +2072,13 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
         })],
         Cmd::Jam { cmd } => vec![match cmd {
             None => Request::ReplicaStatus(e),
+            Some(JamCmd::Join { authority, force, authority_token }) => Request::ReplicaJoin(ReplicaJoinParams {
+                url: authority.clone(),
+                token: authority_token.clone(),
+                force: Some(*force),
+            }),
+            Some(JamCmd::Leave) => Request::ReplicaLeave(e),
+            Some(JamCmd::Resync) => Request::ReplicaResync(e),
             Some(JamCmd::Follow { since, epoch }) => {
                 Request::ReplicaFollow(ReplicaFollowParams { epoch: epoch.clone(), since: *since })
             }
@@ -3444,7 +3470,7 @@ mod tests {
             "batch []", "record", "record --off",
             "metronome on", "render --record --input 0.5:C2",
             "midi models", "midi layout mpk --apply",
-            "jam", "jam follow --since 3",
+            "jam", "jam join ws://127.0.0.1:4440", "jam leave", "jam resync", "jam follow --since 3",
             "jam submit op1 state.get", "jam ping", "peers",
         ];
         let mut covered: BTreeSet<&str> = commands.iter().flat_map(|c| methods_for(c)).collect();

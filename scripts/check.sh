@@ -21,5 +21,6 @@ echo "== gate tooling tests"; node --test --test-reporter=dot scripts/ci/*.test.
 echo "== cli e2e"; scripts/e2e-cli.sh
 echo "== determinism e2e"; scripts/e2e-determinism.sh
 echo "== jam authority e2e"; scripts/e2e-jam-authority.sh
+echo "== jam e2e"; scripts/e2e-jam.sh
 echo "== electron e2e"; (cd ui && npm run -s test:e2e)
 echo "all checks passed"

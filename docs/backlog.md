@@ -14,6 +14,24 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Bugs
 
+- (2026-12-05, RFC 0014 phase 2 review) jam forward timeout: when a
+  forwarded request times out ("did not answer in time"), its submit stays
+  in the link's `waiting` and is resent on the next reconnect, so the edit
+  can still land after the client was told it failed (and a retry applies
+  it twice). Cancel the entry on timeout if unanswered (`link.rs`,
+  `Jam::forward`), or say the change may still apply.
+- (2026-12-05, RFC 0014 phase 2 review) jam join with followers: an
+  authority that has bridges can itself join another jam; its followers
+  stay subscribed but get no more ops and their submits fail, with nothing
+  telling them. Refuse the join while it has peers, or send them a
+  `resync` op / close them (`replica_become_bridge`).
+- (2026-12-05, RFC 0014 phase 2 review) jam undo groups: on a bridge,
+  `Core::handle` refuses every forwardable request, internal ones too, so
+  a local undo group opened before the join is never ended when its client
+  disconnects (the close path's `history.group_end` is refused silently).
+  Clear local groups in `replica_become_bridge`, and log refused internal
+  calls.
+
 - (2026-10-09, #24 review) seats: a client whose `session.hello` has no user
   counts as the host user, so a remote UI opened without `?user=` joins the
   host's seat and can change its focus and bindings
@@ -122,12 +140,53 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   their end (`offline.rs`), but not the `Live` feedback of an input note
   clamped to the render's end, so a take can hold a note that starts at
   the very end.
+- (2026-12-05, RFC 0014 phase 2) jam samples: the snapshot and ops carry
+  the authority's sample paths; a bridge loads a pad only if the file is
+  at that path on its machine and skips it otherwise (warned in its log).
+  `sample:` keys are left out of the jam's hash so a bridge without the
+  files still agrees (`core/replica.rs`, `hash_of`). Phase 5's blobs
+  remove both. A sampler load from an upload is refused on a bridge.
+- (2026-12-05, RFC 0014 phase 2) jam snapshot: no held notes (phase 3
+  plays performance), and no LFO or beat-clock anchors (above).
+- (2026-12-05, RFC 0014 phase 2) jam MIDI: on a bridge, MIDI input that
+  edits (mapped knobs, a Block's pads) is refused (`Core::bridge_route`):
+  it is resolved against the bridge's seats, which are not the
+  authority's. Phase 4's local seat resolution forwards it.
+- (2026-12-05, RFC 0014 phase 2) jam seats: a bridge's clients sit on the
+  authority (`seat.list` is forwarded), but `state.get` on a bridge shows
+  the bridge's own seats, and seat focus and knob pages are not
+  replicated. Its clients do not receive `history` events for their user
+  (undo labels in the app go stale; `history.get` is forwarded). An undo
+  group open on a bridge's client ends when the link reconnects (its
+  client on the authority belonged to the old connection).
+- (2026-12-05, RFC 0014 phase 2) jam transport: play and stop travel as
+  state (`transport:playing`), not at a time, so bridges start late by the
+  link's latency and a play while playing (a restart) does not reach them.
+  Phase 3's scheduled transport.
+- (2026-12-05, RFC 0014 phase 2) jam link: a refused hello (bad token,
+  another protocol version) is retried every 5 s like a network error;
+  stop and report it in `4s jam` instead. No `wss://` yet (the RFC wants
+  TLS for a non-local authority), and no `peers.changed` event.
+- (2026-12-05, RFC 0014 phase 2 review) jam e2e: the lossy-link step
+  checks `resyncs 0` but not that the link dropped at all; at loss 0.1 it
+  always has so far, but the check should require drops > 0.
 - (2026-12-05, part 1 review) jam hashes: `replica_tick` sends no hash
   while the replicated state has changed without a journal entry (none
   known today: the transport stops only on request), so checks would pause
   until the next edit. If the daemon ever changes it on its own (a song
   end that stops), emit an op for it.
-- (2026-12-05, RFC 0014 phase 2) jam cost: while bridges follow, the
+- (2026-12-05, part 1 review) jam: once anything has followed or
+  submitted, an authority keeps replicating for the rest of its run, with
+  no bridges left too; stop when the last peer goes (the next follow takes
+  a snapshot). `replica.status`'s hash is of the state now while its seq
+  is the last op's; use the sent state's hash while replicating. The
+  runtime file of a pre-RFC daemon (role `engine`) is read by a text
+  replace (`daemon_ctl::read_runtime`); a serde alias would be sturdier,
+  but ts-rs warns on it. `replica.submit` trusts the user a connection
+  names, as `session.hello` does: say so in rpc.md before remote bridges
+  rely on it. `4s peers` with a connected bridge is checked only in
+  `e2e-jam.sh`.
+- (2026-12-05, RFC 0014 phase 2) jam cost: once replicating, the
   authority builds the whole replicated doc after every journal entry to
   diff it (`Core::replica_entry`), and a bridge hashes it after every op.
   Fine for projects this size; diff only the keys a request touched if it

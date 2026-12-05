@@ -204,7 +204,7 @@ Implemented:
   (`authority` or `bridge`), and a daemon joining as a bridge says
   `role: "bridge"` (not enforced yet). Bridges use `replica.follow`, `replica.submit`, and
   `replica.ping` on the authority, and receive `replica_op` and
-  `replica_hash` events (`crates/daemon/src/core/replica.rs`).
+  `replica_hash` events; see the RFC's "Phase 2 as built".
 
 Not yet implemented: engine-clock offset estimation (ping exchange) for
 bridges (RFC 0014 phase 3).

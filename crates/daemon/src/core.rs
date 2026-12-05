@@ -2404,6 +2404,17 @@ impl Core {
     /// connection (`conn:<id>`) and holds the notes it starts; `user` owns
     /// the change in the undo history (None: the host user).
     pub fn handle(&mut self, req: Request, origin: &str, client: &str, user: Option<&str>) -> RpcResult {
+        // A bridge's edits are the authority's to make (the server sends
+        // them there); this stops the rest, e.g. MIDI that edits.
+        if self.replica.role == Role::Bridge {
+            match self.bridge_route(&req, client) {
+                replica::Route::Local => {}
+                replica::Route::Refuse(why) => return Err(RpcError::failed(why)),
+                replica::Route::Forward => {
+                    return Err(RpcError::failed("this daemon is a bridge in a jam: its authority makes this change"));
+                }
+            }
+        }
         let user = user.unwrap_or(&self.host_user).to_string();
         let acting = self.acting.replace(user.clone());
         let result = self.handle_as(req, origin, client, user);
@@ -2760,6 +2771,9 @@ impl Core {
             | Request::DaemonInfo(_)
             | Request::DaemonShutdown(_)
             | Request::ReplicaStatus(_)
+            | Request::ReplicaJoin(_)
+            | Request::ReplicaLeave(_)
+            | Request::ReplicaResync(_)
             | Request::ReplicaFollow(_)
             | Request::ReplicaSubmit(_)
             | Request::ReplicaPing(_)

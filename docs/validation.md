@@ -14,6 +14,7 @@ cargo test              # Rust unit/integration tests
 scripts/e2e-cli.sh      # headless 4sd driven only through the 4s CLI
 scripts/e2e-determinism.sh  # same audio at any buffer size (RFC 0014)
 scripts/e2e-jam-authority.sh  # what an authority offers bridges (RFC 0014)
+scripts/e2e-jam.sh      # an authority and two bridges agree (RFC 0014)
 cd ui && npm run test:e2e   # Electron app + real 4sd via Playwright
 ```
 
@@ -60,7 +61,13 @@ Jamming (RFC 0014): `scripts/e2e-jam-authority.sh` drives an authority
 the way a bridge would, through the CLI's debugging commands (`4s jam
 follow`, `4s jam submit`): snapshots, the ops since a seq (one per edit,
 none for notes), epochs, op-id deduplication, and requests journaled
-under the bridge's user.
+under the bridge's user. `scripts/e2e-jam.sh` starts an authority and
+two bridges in their own data dirs on random ports. Edits from all three,
+concurrent ones on the same and on different keys, an undo from a bridge,
+a bridge killed and restarted, and one on a slow, lossy link
+(`--sim-network 40,20,0.1`) must leave all three at the same seq and hash
+(`4s jam`, each bridge's hash checked against the authority's) and
+rendering bit-identical WAVs. A bridge that leaves keeps the jam's state.
 
 Not yet: golden renders, spectral checks, timing between daemons (phase 3).
 

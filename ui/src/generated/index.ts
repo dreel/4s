@@ -146,6 +146,7 @@ export * from "./ReplicaError";
 export * from "./ReplicaFollowParams";
 export * from "./ReplicaFollowResult";
 export * from "./ReplicaInfo";
+export * from "./ReplicaJoinParams";
 export * from "./ReplicaOp";
 export * from "./ReplicaPingParams";
 export * from "./ReplicaSnapshot";
