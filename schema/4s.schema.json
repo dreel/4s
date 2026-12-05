@@ -5581,7 +5581,7 @@
         "oneOf": [
           {
             "const": "authority",
-            "description": "Owns the project: its edits are the jam's (RFC 0014). Every daemon\nis the authority of its own project until it joins another.",
+            "description": "Owns the project: its edits are the jam's (RFC 0014). Every daemon\nis the authority of its own project until it joins another.\n(Called `engine` before RFC 0014; see `daemon_ctl::read_runtime`.)",
             "type": "string"
           },
           {

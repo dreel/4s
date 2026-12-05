@@ -18,6 +18,8 @@ how daemons, clients, and controllers are arranged.
   session.
 - **Bridge**: owns local devices (Livid Block, other MIDI gear) and proxies
   RPCs and events to/from an upstream engine. No audio.
+  (RFC 0014 replaces this: an authority sends bridges its state with
+  `replica.follow` and runs their clients' edits with `replica.submit`.)
 
 Solo use is a single daemon in the engine role. Remote and collaborative use
 is an engine on the server plus a bridge on each laptop.

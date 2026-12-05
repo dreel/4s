@@ -17,6 +17,8 @@ epoch: string,
  */
 seq: bigint, 
 /**
- * The replicated state's hash at `seq`.
+ * The replicated state's hash: of the snapshot, or at `seq` after
+ * the ops. (A snapshot is the state now, which is the state at `seq`
+ * unless something changed without an op; the next op carries that.)
  */
 hash: string, snapshot: ReplicaSnapshot | null, ops: Array<ReplicaOp>, };
