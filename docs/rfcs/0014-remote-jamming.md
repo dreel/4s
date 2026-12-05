@@ -146,9 +146,10 @@ error is back under one millisecond. A jump larger than 50 ms (a laptop
 waking from sleep) relocates instead of slewing.
 
 Transport changes are scheduled, not immediate: `transport.play` from any
-player is stamped by the authority to start on the next bar boundary at
-least `max playout delay` in the future, so every replica starts on the
-same downbeat. Tempo changes take effect on the next bar the same way.
+player is stamped by the authority to start on the next bar boundary far
+enough in the future to reach every replica (the worst one-way path plus
+margin: tight mode's `D`, which stays the bound in interval mode too, not
+the interval), so every replica starts on the same downbeat. Tempo changes take effect on the next bar the same way.
 
 ### Timestamped playout
 
@@ -274,7 +275,9 @@ allocation, "next free channel") and makes replay and replication the same
 code path.
 
 **Drift detection.** Every few seconds the authority publishes
-`replica.hash {seq, hash}` over the canonical state. A bridge that
+`replica.hash {seq, hash}` over the canonical state. Bridges compare it
+with the hash of their confirmed state at that `seq`, never including
+their pending overlay. A bridge that
 disagrees at the same `seq` logs it (with `4s journal export` material for
 a bug report) and re-snapshots. A mismatch is always a bug; this turns it
 into a visible, reproducible one instead of a silent divergence.
@@ -287,9 +290,10 @@ resent with their original op ids, which the authority deduplicates.
 ### Optimistic edits and reconciliation
 
 A bridge keeps two layers: the **confirmed** state (everything the
-authority has sent) and a **pending overlay** of keys the local player has
-changed whose ops are not yet confirmed. What the bridge plays and its UI
-shows is confirmed state with the overlay on top.
+authority has sent) and a **pending overlay**: the local player's
+unconfirmed ops, in the order they were made, each with its predicted
+changes. What the bridge plays and its UI shows is confirmed state with the
+pending ops applied on top, oldest first.
 
 Rules:
 
@@ -300,12 +304,16 @@ Rules:
 2. A remote `replica.op` is applied to the confirmed state. If it touches
    a key in the overlay, the overlay keeps winning locally for now: the
    authority has not ordered our op yet, so ours may still come after it.
-3. When our own op comes back confirmed, its overlay keys are dropped. The
-   confirmed state already holds the authority's result. If that matches
+3. When our own op comes back confirmed, that op leaves the overlay. The
+   confirmed state already holds the authority's result. A key stays
+   overlaid while a later pending op still touches it (a knob gesture or
+   quick toggles leave several ops on one key in flight), so confirming an
+   early one never flickers back to an older value. If the result matches
    the prediction (the usual case) nothing audible happens.
 4. If the authority rejects the op, or its `changes` differ from the
-   prediction, the overlay keys are dropped all the same and the bridge now
-   shows the authority's values: that is the rollback. The UI flashes the
+   prediction, the op leaves the overlay all the same and the bridge now
+   shows the authority's values (under any later pending ops): that is the
+   rollback. The UI flashes the
    control, and the journal entry says who won.
 
 Because the authority applies ops in arrival order and the overlay holds
@@ -378,9 +386,11 @@ pure function of the displayed state and its params:
 
 **Continuous gestures.** Two people dragging one knob would make it jitter
 under last-writer-wins. A knob or fader drag opens a short gesture lease
-on that key at the authority (implicitly, on its first move). While Alice
-holds it, Bob's moves of that key are rejected and his bridge rolls back to
-Alice's values; the lease ends at release or after 500 ms with no moves.
+on that key at the authority (implicitly, on its first move). The lease
+is replicated state, so every bridge knows who holds it. While Alice holds
+it, Bob's bridge does not predict moves of that key: his control shows it
+as held by Alice, and any move that still reaches the authority is rejected
+and rolled back. The lease ends at release or after 500 ms with no moves.
 
 **Undo** runs on the authority, unchanged: per user, skipping keys someone
 else changed since (RFC 0006). Its result reaches everyone as an op.
@@ -438,7 +448,7 @@ New methods (each with a CLI command, per API parity):
 
 | Method | CLI | Purpose |
 |--------|-----|---------|
-| `replica.join` | `4s daemon start --bridge <url>` | Bridge joins an authority; returns a snapshot. |
+| `replica.join` | `4s jam join <url>` (and `4s daemon start --bridge <url>` as a shortcut) | A daemon joins an authority as a bridge; returns a snapshot. |
 | `replica.status` | `4s jam` | Role, authority, seq, hash agreement, clock offset, pending ops. |
 | `replica.resync` | `4s jam resync` | Force a fresh snapshot. |
 | `clock.ping` | `4s clock` | Offset/RTT exchange; the CLI prints the estimate. |
