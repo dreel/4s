@@ -251,10 +251,21 @@ impl Core {
             .iter()
             .filter_map(|((slot, lfo), (from, cycles, hz))| {
                 let d = self.devices.iter().find(|d| d.kind.kind() == DeviceKind::Modulator && d.slot == *slot)?;
+                // A synced LFO follows the beat clock: its old anchor is stale.
+                let sync = format!("{}.{}.sync", d.id, lfo + 1);
+                if self.params.iter().find(|p| p.info.path == sync).is_some_and(|p| p.value >= 0.5) {
+                    return None;
+                }
                 Some(LfoAnchor { device: d.id.clone(), lfo: *lfo, from: from / sr, cycles: *cycles, hz: *hz })
             })
             .collect();
         ReplicaClock { grid: self.timing.grid, lfos, delay_ms: self.timing.delay * 1000.0 }
+    }
+
+    /// A modulator device went: its LFOs' anchors with it (a device that
+    /// takes the slot starts afresh).
+    pub(super) fn forget_lfo_anchors(&mut self, slot: u8) {
+        self.timing.lfos.retain(|(s, _), _| *s != slot);
     }
 
     /// `jam.delay`.
@@ -365,7 +376,7 @@ impl Core {
 
     /// A snapshot's clocks: the beat clock and free LFO phases, mapped to
     /// this engine's samples, then the transport.
-    pub(super) fn bridge_snapshot_clock(&mut self, clock: Option<ReplicaClock>, playing: bool, origin: &str) {
+    pub(super) fn bridge_snapshot_clock(&mut self, clock: Option<ReplicaClock>, playing: bool, relocated: bool, origin: &str) {
         let sr = self.sample_rate as f64;
         if let Some(clock) = clock {
             self.timing.grid = clock.grid;
@@ -379,10 +390,12 @@ impl Core {
                 }
             }
         }
-        if playing {
-            self.jump_to_beat(origin);
-        } else {
+        // Already on the authority's beat (a resync while playing): play on.
+        let in_phase = self.playing && self.timing.beat0.is_some() && self.timing.phase.is_some_and(|p| p.abs() < RELOCATE);
+        if !playing {
             self.bridge_stop(None, origin);
+        } else if !in_phase || relocated {
+            self.jump_to_beat(origin);
         }
     }
 
@@ -437,7 +450,14 @@ impl Core {
                     None => self.jump_to_beat(origin),
                 }
             } else if playing.is_none() {
-                self.send(Command::Locate { tick });
+                // After a stop still queued, not before it (the engine
+                // would jump while it plays on).
+                match self.queued_transport() {
+                    Some(t) => {
+                        self.send_at(t, Command::Locate { tick });
+                    }
+                    None => self.send(Command::Locate { tick }),
+                }
             }
         }
         match playing {

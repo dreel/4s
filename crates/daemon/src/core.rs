@@ -1500,8 +1500,11 @@ impl Core {
             // Playing without a loop stops at the song's end, unless
             // recording (which can go on past it, making the song longer).
             Feedback::SongEnd { .. } => {
+                // At once, on every replica (each engine reaches the end on
+                // its own): not scheduled like a stop someone asked for.
                 if self.playing && self.starting == 0 && self.take.is_none() {
-                    self.stop("engine");
+                    self.send(Command::Stop);
+                    self.stop_state("engine");
                 }
             }
             Feedback::Live { .. } | Feedback::Stopped { .. } | Feedback::BeatAnchor { .. } | Feedback::LfoAnchor { .. } => {}

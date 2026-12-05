@@ -616,7 +616,12 @@ Clock and transport (`crates/daemon/src/clock.rs`,
   at least 100 ms ahead, from the song position it will be at then
   (wrapped by the song's loop), with the beat clock set to the
   authority's. `D` must cover the link's one-way delay, or play starts a
-  bar late on that bridge (still on the beat).
+  bar late on that bridge (still on the beat). A bridge queues each
+  transport change no earlier than the last one it queued (the engine
+  applies timed commands in time order), so a stop or locate that
+  arrives before a jump's start is not overtaken by it. A snapshot while
+  playing (a resync) leaves a bridge that is on the beat playing. The
+  song's end stops each engine at once, unscheduled.
 - **The PLL.** On each beat a bridge's sequencer plays, it compares the
   local time (put on the authority's clock) with when the authority's
   beat clock says that beat is, and runs its sequencer and beat clock

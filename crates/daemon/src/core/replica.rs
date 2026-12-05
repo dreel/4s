@@ -488,7 +488,8 @@ impl Core {
             }
             Err(e) => tracing::error!("jam snapshot did not apply: {}", e.message),
         }
-        if snap.locate != self.locate {
+        let relocated = snap.locate != self.locate;
+        if relocated {
             self.send(Command::Locate { tick: snap.locate });
             self.locate = snap.locate;
             self.emit(origin, Event::Located { tick: snap.locate });
@@ -496,7 +497,7 @@ impl Core {
         if let Some(c) = &snap.clock {
             self.timing.delay = c.delay_ms / 1000.0;
         }
-        self.bridge_snapshot_clock(snap.clock, snap.playing, origin);
+        self.bridge_snapshot_clock(snap.clock, snap.playing, relocated, origin);
         for u in self.history.clear() {
             self.emit_history(&u, origin);
         }

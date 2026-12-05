@@ -162,3 +162,37 @@ impl ClockSync {
         Some((mo + slope * (now - mt), best.rtt()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Exchanges every second for a minute with a remote clock 3 s ahead
+    /// and 50 ppm fast, over legs of 10 ms plus up to 20 ms of queueing
+    /// each (drawn independently, so most exchanges are uneven). The
+    /// estimate follows the drift (3 ms over the minute) to within half a
+    /// millisecond.
+    #[test]
+    fn the_estimate_follows_drift_through_jitter() {
+        let remote = |t: f64| 3.0 + t * (1.0 + 50e-6);
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut jitter = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            // Queueing: most packets near the minimum, some much later.
+            0.010 + 0.020 * ((seed >> 11) as f64 / (1u64 << 53) as f64).powi(4)
+        };
+        let mut sync = ClockSync::default();
+        for i in 0..60 {
+            let sent = i as f64;
+            let at = sent + jitter();
+            let received = at + jitter();
+            sync.add(Exchange { sent, remote: remote(at), received });
+        }
+        let now = 60.0;
+        let (offset, rtt) = sync.estimate(now).unwrap();
+        let err = (offset - (remote(now) - now)).abs();
+        assert!(err < 0.0005, "offset off by {:.3} ms (best rtt {:.3} ms)", err * 1e3, rtt * 1e3);
+    }
+}
