@@ -10,6 +10,7 @@ mod controller;
 mod core;
 mod hardware;
 mod journal;
+mod link;
 mod midi;
 mod models;
 mod runtime;
@@ -260,7 +261,7 @@ fn run(args: Args) -> Result<()> {
         version: env!("CARGO_PKG_VERSION").into(),
         protocol_version: PROTOCOL_VERSION,
         url: format!("ws://{addr}"),
-        role: Role::Engine,
+        role: Role::Authority,
         data_dir: data_dir.to_string_lossy().into_owned(),
         log_file: args
             .log_file
@@ -290,8 +291,9 @@ fn run(args: Args) -> Result<()> {
         println!("4sd listening on {} (pid {pid})", info.url);
         std::io::stdout().flush()?;
         tracing::info!("listening on {} (pid {pid})", info.url);
+        let jam = link::Jam::new();
         tokio::select! {
-            _ = server::serve(core, listener, args.token.clone(), Arc::new(info.clone()), shutdown.clone()) => {}
+            _ = server::serve(core, listener, args.token.clone(), Arc::new(info.clone()), shutdown.clone(), jam) => {}
             _ = shutdown.notified() => tracing::info!("shutting down"),
             _ = tokio::signal::ctrl_c() => tracing::info!("interrupted"),
             _ = sigterm.recv() => tracing::info!("terminated"),

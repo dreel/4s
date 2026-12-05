@@ -71,6 +71,7 @@ import type { PatternClearParams } from "./PatternClearParams";
 import type { PatternGetParams } from "./PatternGetParams";
 import type { PatternResult } from "./PatternResult";
 import type { PatternSetParams } from "./PatternSetParams";
+import type { PeersResult } from "./PeersResult";
 import type { ProjectImportParams } from "./ProjectImportParams";
 import type { ProjectInfo } from "./ProjectInfo";
 import type { ProjectListResult } from "./ProjectListResult";
@@ -81,6 +82,12 @@ import type { RecordState } from "./RecordState";
 import type { Recording } from "./Recording";
 import type { RenderParams } from "./RenderParams";
 import type { RenderResult } from "./RenderResult";
+import type { ReplicaFollowParams } from "./ReplicaFollowParams";
+import type { ReplicaFollowResult } from "./ReplicaFollowResult";
+import type { ReplicaInfo } from "./ReplicaInfo";
+import type { ReplicaPingParams } from "./ReplicaPingParams";
+import type { ReplicaSubmitParams } from "./ReplicaSubmitParams";
+import type { ReplicaSubmitResult } from "./ReplicaSubmitResult";
 import type { RouteSetParams } from "./RouteSetParams";
 import type { SampleAnalysis } from "./SampleAnalysis";
 import type { SampleAnalyzeParams } from "./SampleAnalyzeParams";
@@ -241,6 +248,11 @@ export interface Methods {
   "engine.status": { params: Empty; result: AudioStatus };
   "daemon.info": { params: Empty; result: DaemonInfo };
   "daemon.shutdown": { params: Empty; result: Empty };
+  "replica.status": { params: Empty; result: ReplicaInfo };
+  "replica.follow": { params: ReplicaFollowParams; result: ReplicaFollowResult };
+  "replica.submit": { params: ReplicaSubmitParams; result: ReplicaSubmitResult };
+  "replica.ping": { params: ReplicaPingParams; result: Empty };
+  "session.peers": { params: Empty; result: PeersResult };
 }
 
 export type MethodName = keyof Methods;
@@ -358,4 +370,9 @@ export const METHODS: MethodName[] = [
   "engine.status",
   "daemon.info",
   "daemon.shutdown",
+  "replica.status",
+  "replica.follow",
+  "replica.submit",
+  "replica.ping",
+  "session.peers",
 ];

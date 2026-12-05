@@ -86,7 +86,7 @@ until the daemon classes it:
   journaled) or that **`batch` accepts** (`Method::batchable`: journaled,
   undoable edits, plus performance and controller input), and
   `transport.play/stop/locate`;
-- except: `session.*`, `events.*`, `daemon.*`, `project.*` (new, load,
+- except: `session.*`, `events.*`, `daemon.*`, `replica.*`, `project.*` (new, load,
   import, save, list), `history.*` (the turn's undo group is the loop's),
   `journal.export`, `sample.upload`, and `render.offline` (it writes a file
   on the engine host).

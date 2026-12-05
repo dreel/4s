@@ -766,8 +766,34 @@ pub struct ProjectInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
-    Engine,
+    /// Owns the project: its edits are the jam's (RFC 0014). Every daemon
+    /// is the authority of its own project until it joins another.
+    Authority,
+    /// Follows another daemon's project (`replica.join`): it plays the
+    /// authority's state and sends its own clients' edits there.
     Bridge,
+}
+
+/// One journal entry of the authority as bridges apply it (RFC 0014): the
+/// keys it changed in the replicated state (`replica.status`'s hash is
+/// over the same keys). Bridges set the keys, they never run the request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaOp {
+    /// The authority's journal seq of the entry.
+    pub seq: u64,
+    /// The seq of the op before it: a bridge that has not applied that one
+    /// missed some and asks for a snapshot.
+    pub prev: u64,
+    /// The op id a bridge gave the request (`replica.submit`), if one did.
+    pub op: Option<String>,
+    pub user: String,
+    pub origin: String,
+    pub method: String,
+    pub changes: Vec<Change>,
+    /// The project was replaced (new, load, import): follow again for a
+    /// snapshot instead of applying keys.
+    #[serde(default)]
+    pub resync: bool,
 }
 
 /// Identity and location of a running daemon. Returned by `daemon.info` and
@@ -958,6 +984,12 @@ pub enum Event {
     Journal { entry: JournalEntry },
     /// State was replaced wholesale (project load/new); refetch `state.get`.
     Reset,
+    /// An authority's op for its bridges (`replica.follow` subscribes).
+    ReplicaOp { op: ReplicaOp },
+    /// The authority's replicated state hash at an op's seq, every 2 s
+    /// while bridges follow it; a bridge that had another hash at that seq
+    /// follows again for a snapshot.
+    ReplicaHash { seq: u64, hash: String },
     /// This subscriber fell behind and missed events; refetch `state.get`.
     Lagged { missed: u32 },
 }
@@ -990,6 +1022,8 @@ impl Event {
             Event::History { .. } => "history",
             Event::Journal { .. } => "journal",
             Event::Reset => "reset",
+            Event::ReplicaOp { .. } => "replica_op",
+            Event::ReplicaHash { .. } => "replica_hash",
             Event::Lagged { .. } => "lagged",
         }
     }

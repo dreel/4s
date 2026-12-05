@@ -200,8 +200,14 @@ Implemented:
 - **Files**: projects and renders are engine-side paths; relative paths
   resolve under the daemon's data dir.
 
+- **Jams** (RFC 0014): `session.hello` says the daemon's `role`
+  (`authority` or `bridge`), and a daemon joining as a bridge says
+  `role: "bridge"`. Bridges use `replica.follow`, `replica.submit`, and
+  `replica.ping` on the authority, and receive `replica_op` and
+  `replica_hash` events (`crates/daemon/src/core/replica.rs`).
+
 Not yet implemented: engine-clock offset estimation (ping exchange) for
-bridges, and the bridge role itself.
+bridges (RFC 0014 phase 3).
 
 ## Alternatives considered
 

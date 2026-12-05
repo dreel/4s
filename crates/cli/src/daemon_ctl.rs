@@ -199,7 +199,7 @@ mod tests {
             version: "0".into(),
             protocol_version: 1,
             url: "ws://127.0.0.1:1".into(),
-            role: fours_protocol::Role::Engine,
+            role: fours_protocol::Role::Authority,
             data_dir: dir.to_string_lossy().into(),
             log_file: None,
             started_at: 0.0,

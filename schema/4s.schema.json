@@ -1131,6 +1131,46 @@
             "type": "object"
           },
           {
+            "description": "An authority's op for its bridges (`replica.follow` subscribes).",
+            "properties": {
+              "op": {
+                "$ref": "#/$defs/ReplicaOp"
+              },
+              "type": {
+                "const": "replica_op",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "op"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The authority's replicated state hash at an op's seq, every 2 s\nwhile bridges follow it; a bridge that had another hash at that seq\nfollows again for a snapshot.",
+            "properties": {
+              "hash": {
+                "type": "string"
+              },
+              "seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "replica_hash",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "seq",
+              "hash"
+            ],
+            "type": "object"
+          },
+          {
             "description": "This subscriber fell behind and missed events; refetch `state.get`.",
             "properties": {
               "missed": {
@@ -1914,6 +1954,59 @@
           "strength",
           "count_in",
           "offset_ms"
+        ],
+        "type": "object"
+      },
+      "ReplicaOp": {
+        "description": "One journal entry of the authority as bridges apply it (RFC 0014): the\nkeys it changed in the replicated state (`replica.status`'s hash is\nover the same keys). Bridges set the keys, they never run the request.",
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/$defs/Change"
+            },
+            "type": "array"
+          },
+          "method": {
+            "type": "string"
+          },
+          "op": {
+            "description": "The op id a bridge gave the request (`replica.submit`), if one did.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "type": "string"
+          },
+          "prev": {
+            "description": "The seq of the op before it: a bridge that has not applied that one\nmissed some and asks for a snapshot.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resync": {
+            "default": false,
+            "description": "The project was replaced (new, load, import): follow again for a\nsnapshot instead of applying keys.",
+            "type": "boolean"
+          },
+          "seq": {
+            "description": "The authority's journal seq of the entry.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "prev",
+          "user",
+          "origin",
+          "method",
+          "changes"
         ],
         "type": "object"
       },
@@ -3022,7 +3115,7 @@
     "type": "object"
   },
   "project_format_version": 8,
-  "protocol_version": 11,
+  "protocol_version": 12,
   "read_only_methods": [
     "session.hello",
     "state.get",
@@ -3057,7 +3150,12 @@
     "render.offline",
     "engine.status",
     "daemon.info",
-    "daemon.shutdown"
+    "daemon.shutdown",
+    "replica.status",
+    "replica.follow",
+    "replica.submit",
+    "replica.ping",
+    "session.peers"
   ],
   "request": {
     "$defs": {
@@ -3860,6 +3958,18 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Role"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "What the client is: a daemon joining as a bridge says `bridge`\n(RFC 0014). Omitted for ordinary clients."
           },
           "seat": {
             "default": null,
@@ -5384,6 +5494,102 @@
           }
         },
         "type": "object"
+      },
+      "ReplicaFollowParams": {
+        "properties": {
+          "epoch": {
+            "default": null,
+            "description": "The authority's epoch a bridge followed before (from an earlier\n`replica.follow`); with `since`, the ops after it are enough.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "default": null,
+            "description": "The last op the bridge applied. Omitted: a snapshot.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ReplicaPingParams": {
+        "properties": {
+          "rtt_ms": {
+            "default": null,
+            "description": "The round trip the bridge measured on its last ping, in ms.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ReplicaSubmitParams": {
+        "description": "A request a bridge forwards for one of its own clients.",
+        "properties": {
+          "client": {
+            "description": "The bridge's client (its own connection id): its seat, held undo\ngroup, and notes on the authority.",
+            "type": "string"
+          },
+          "close": {
+            "default": false,
+            "description": "The client went away: end its undo group and seat.",
+            "type": "boolean"
+          },
+          "op": {
+            "description": "Unique per request from this bridge: a request sent again after a\nreconnect is run once.",
+            "type": "string"
+          },
+          "origin": {
+            "description": "The client's name, for the journal's origin.",
+            "type": "string"
+          },
+          "request": {
+            "default": null,
+            "description": "The request, as `{\"method\", \"params\"}`."
+          },
+          "seat": {
+            "default": null,
+            "description": "The seat the client asked for at hello, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user": {
+            "description": "The client's user: always named, so it is never taken for the\nauthority host's.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "client",
+          "origin",
+          "user"
+        ],
+        "type": "object"
+      },
+      "Role": {
+        "oneOf": [
+          {
+            "const": "authority",
+            "description": "Owns the project: its edits are the jam's (RFC 0014). Every daemon\nis the authority of its own project until it joins another.",
+            "type": "string"
+          },
+          {
+            "const": "bridge",
+            "description": "Follows another daemon's project (`replica.join`): it plays the\nauthority's state and sends its own clients' edits there.",
+            "type": "string"
+          }
+        ]
       },
       "RouteSetParams": {
         "properties": {
@@ -8227,6 +8433,91 @@
         "properties": {
           "method": {
             "const": "daemon.shutdown",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Where this daemon is in a jam (RFC 0014): authority or bridge, the\nseq and hash of its replicated state, and its link.",
+        "properties": {
+          "method": {
+            "const": "replica.status",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Bridge to authority: catch up (a snapshot or the ops since a seq)\nand receive `replica_op` and `replica_hash` events from now on.",
+        "properties": {
+          "method": {
+            "const": "replica.follow",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/ReplicaFollowParams"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Bridge to authority: run a request for one of the bridge's clients.",
+        "properties": {
+          "method": {
+            "const": "replica.submit",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/ReplicaSubmitParams"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Bridge to authority: a keepalive that reports the bridge's RTT.",
+        "properties": {
+          "method": {
+            "const": "replica.ping",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/ReplicaPingParams"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "The bridges in this jam: who, where they sit, and their RTT.",
+        "properties": {
+          "method": {
+            "const": "session.peers",
             "type": "string"
           },
           "params": {

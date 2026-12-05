@@ -3,6 +3,7 @@
 //! core. Events are pushed as `event` notifications to subscribed connections.
 
 use crate::core::{RpcError, Shared, error_json};
+use crate::link::Jam;
 use fours_engine::{offline, params};
 use fours_protocol::*;
 use futures_util::{SinkExt, StreamExt};
@@ -19,11 +20,35 @@ pub struct Daemon {
     pub info: Arc<DaemonInfo>,
     pub shutdown: Arc<Notify>,
     pub started: std::time::Instant,
+    /// The jam: a bridge's link, an authority's bridges (RFC 0014).
+    pub jam: Arc<Jam>,
 }
 
-pub async fn serve(core: Shared, listener: TcpListener, token: Option<String>, info: Arc<DaemonInfo>, shutdown: Arc<Notify>) {
+/// How often an authority sends bridges its hash.
+const HASH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub async fn serve(
+    core: Shared,
+    listener: TcpListener,
+    token: Option<String>,
+    info: Arc<DaemonInfo>,
+    shutdown: Arc<Notify>,
+    jam: Arc<Jam>,
+) {
     let ids = Arc::new(AtomicU64::new(1));
-    let daemon = Arc::new(Daemon { info, shutdown, started: std::time::Instant::now() });
+    {
+        let (core, jam) = (core.clone(), jam.clone());
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(HASH_EVERY);
+            loop {
+                every.tick().await;
+                if jam.has_peers() {
+                    core.lock().unwrap().replica_tick();
+                }
+            }
+        });
+    }
+    let daemon = Arc::new(Daemon { info, shutdown, started: std::time::Instant::now(), jam });
     loop {
         let (stream, addr) = match listener.accept().await {
             Ok(x) => x,
@@ -76,7 +101,14 @@ async fn handle_connection(
     });
 
     let mut conn =
-        Conn { id, name: format!("client-{id}"), local, user: None, authed: token.is_none(), subscription: None };
+        Conn {
+        id,
+        name: format!("client-{id}"),
+        local,
+        user: None,
+        authed: token.is_none(),
+        subscription: None,
+    };
     while let Some(msg) = source.next().await {
         match msg {
             Ok(Message::Text(text)) => {
@@ -107,6 +139,13 @@ async fn handle_connection(
             let _ = c.handle(Request::HistoryGroupEnd(Empty {}), &conn.name, &client, conn.user.as_deref());
         }
         c.client_gone(&client);
+        // A bridge that went: its clients leave too.
+        if daemon.jam.peer_gone(conn.id) {
+            tracing::info!("bridge {} left the jam", conn.name);
+        }
+        for b in c.bridged_clients(&format!("bridge:{}/", conn.id)) {
+            c.bridged_gone(&b);
+        }
     }
     drop(tx);
     let _ = writer.await;
@@ -167,11 +206,32 @@ async fn handle_text(
         Request::DaemonInfo(_) => {
             let mut info = (*daemon.info).clone();
             info.uptime = daemon.started.elapsed().as_secs_f64();
+            info.role = core.lock().unwrap().role();
             Ok(serde_json::to_value(info).unwrap())
         }
         Request::DaemonShutdown(_) => {
             tracing::info!("shutdown requested by {}", conn.name);
             Ok(json!({}))
+        }
+        Request::ReplicaStatus(_) => Ok(serde_json::to_value(daemon.jam.status(core)).unwrap()),
+        Request::ReplicaFollow(p) => follow(core, daemon, conn, tx, p),
+        Request::ReplicaSubmit(p) => {
+            let client = format!("bridge:{}/{}", conn.id, p.client);
+            let origin = format!("{}/{}", conn.name, p.origin);
+            let mut c = core.lock().unwrap();
+            let r = match c.replica_done(&p.op) {
+                Some(r) => r,
+                None => c.replica_submit(p, &client, &origin),
+            };
+            Ok(serde_json::to_value(r).unwrap())
+        }
+        Request::ReplicaPing(p) => {
+            daemon.jam.peer_rtt(conn.id, p.rtt_ms);
+            Ok(json!({}))
+        }
+        Request::SessionPeers(_) => {
+            let c = core.lock().unwrap();
+            Ok(serde_json::to_value(PeersResult { authority: Some(daemon.info.url.clone()), peers: daemon.jam.peers(&c) }).unwrap())
         }
         other => {
             let mut c = core.lock().unwrap();
@@ -201,7 +261,9 @@ fn hello(core: &Shared, conn: &mut Conn, token: Option<&str>, p: HelloParams) ->
     }
     conn.user = p.user.clone().map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
     let client_id = format!("{}#{}", conn.name, conn.id);
-    let (seat, choose_seat) = core.lock().unwrap().client_hello(
+    let mut c = core.lock().unwrap();
+    let role = c.role();
+    let (seat, choose_seat) = c.client_hello(
         &format!("conn:{}", conn.id),
         &client_id,
         p.user,
@@ -214,7 +276,7 @@ fn hello(core: &Shared, conn: &mut Conn, token: Option<&str>, p: HelloParams) ->
         protocol_version: PROTOCOL_VERSION,
         server_version: env!("CARGO_PKG_VERSION").into(),
         client_id,
-        role: Role::Engine,
+        role,
         seat,
         choose_seat,
     })
@@ -225,10 +287,49 @@ fn subscribe(core: &Shared, conn: &mut Conn, tx: &mpsc::UnboundedSender<String>,
     if let Some(h) = conn.subscription.take() {
         h.abort();
     }
-    let (mut rx, seq) = core.lock().unwrap().subscribe();
+    let (rx, seq) = core.lock().unwrap().subscribe();
+    conn.subscription = Some(forward_events(rx, p.types, tx));
+    serde_json::to_value(SubscribeResult { seq }).unwrap()
+}
+
+/// `replica.follow`: catch a bridge up and send it the jam's events from
+/// then on, both under the core lock so none fall between.
+fn follow(
+    core: &Shared,
+    daemon: &Daemon,
+    conn: &mut Conn,
+    tx: &mpsc::UnboundedSender<String>,
+    p: ReplicaFollowParams,
+) -> Result<Value, RpcError> {
+    if let Some(h) = conn.subscription.take() {
+        h.abort();
+    }
+    let mut c = core.lock().unwrap();
+    daemon.jam.peer_followed(conn.id, &conn.name, conn.user.clone());
+    let peers = daemon.jam.peers(&c);
+    let r = c.replica_follow(&p, peers);
+    if r.is_err() {
+        daemon.jam.peer_gone(conn.id);
+    }
+    let r = r?;
+    let (rx, _) = c.subscribe();
+    drop(c);
+    let types = vec!["replica_op".to_string(), "replica_hash".to_string()];
+    conn.subscription = Some(forward_events(rx, Some(types), tx));
+    if r.snapshot.is_some() {
+        tracing::info!("bridge {} follows from a snapshot at {}", conn.name, r.seq);
+    }
+    Ok(serde_json::to_value(r).unwrap())
+}
+
+/// Send a connection the events it subscribed to.
+fn forward_events(
+    mut rx: broadcast::Receiver<Arc<EventEnvelope>>,
+    types: Option<Vec<String>>,
+    tx: &mpsc::UnboundedSender<String>,
+) -> JoinHandle<()> {
     let tx = tx.clone();
-    let types = p.types;
-    conn.subscription = Some(tokio::spawn(async move {
+    tokio::spawn(async move {
         loop {
             let env = match rx.recv().await {
                 Ok(env) => env,
@@ -250,8 +351,7 @@ fn subscribe(core: &Shared, conn: &mut Conn, tx: &mpsc::UnboundedSender<String>,
                 break;
             }
         }
-    }));
-    serde_json::to_value(SubscribeResult { seq }).unwrap()
+    })
 }
 
 /// `sample.analyze`: the file is decoded (or found in the cache) under
