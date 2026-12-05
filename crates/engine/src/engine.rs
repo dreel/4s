@@ -679,12 +679,14 @@ impl Engine {
     }
 
     /// Apply `cmd` at session sample `at` (its exact frame, while
-    /// rendering). One due already, or one that finds the queue full, is
-    /// applied now. Commands at the same sample apply in the order they
-    /// were scheduled.
+    /// rendering). Commands at the same sample apply in the order they
+    /// were scheduled. One due already applies now, unless earlier ones
+    /// due are still waiting (then after them, at the next cell); one that
+    /// finds the queue full applies now.
     #[must_use]
     pub fn schedule(&mut self, at: u64, cmd: Command, emit: &mut impl FnMut(Feedback)) -> Option<Returned> {
-        if at <= self.pos || self.timed.len() >= MAX_TIMED {
+        let waiting = self.timed.front().is_some_and(|t| t.at <= self.pos);
+        if (at <= self.pos && !waiting) || self.timed.len() >= MAX_TIMED {
             return self.apply(cmd, emit);
         }
         let i = self.timed.partition_point(|t| t.at <= at);
@@ -2219,5 +2221,24 @@ pub(crate) mod tests {
         let p = pos(&mut e);
         assert!((p - (768.0 + 1.92 - 9.6)).abs() < 2.0, "just after the wrap, heard before it: {p}");
     }
-}
 
+    /// Timed commands on one sample apply in the order they were scheduled,
+    /// at that sample, even when one is scheduled after the sample was
+    /// reached and an earlier one is still waiting at a cell's edge.
+    #[test]
+    fn timed_commands_keep_their_order_and_frame() {
+        let mut e = drum_engine();
+        let mut fb = vec![];
+        let on = |note| Command::NoteOn { slot: 0, note, velocity: 1.0, gate: false };
+        let _ = e.schedule(CELL as u64, on(36), &mut |f| fb.push(f));
+        let _ = e.schedule(100, on(42), &mut |f| fb.push(f));
+        let mut out = vec![0.0; CELL * 2];
+        e.render(&mut out, 2, &mut |f| fb.push(f));
+        // The first cell is out; the kick waits at its edge.
+        let _ = e.schedule(CELL as u64, on(38), &mut |f| fb.push(f));
+        e.render(&mut out, 2, &mut |f| fb.push(f));
+        let live: Vec<(u8, f64)> = fb.iter().filter_map(|f| if let Feedback::Live { note, time, on: true, .. } = f { Some((*note, *time)) } else { None }).collect();
+        let at = |frames: usize| frames as f64 / 48000.0;
+        assert_eq!(live, vec![(36, at(CELL)), (38, at(CELL)), (42, at(100))]);
+    }
+}

@@ -48,7 +48,7 @@ s set lfo.3.sync 0
 s set lfo.3.rate 0.7
 s mod route lfo.3 synth.resonance 30%
 s device add delay --on 2
-s set tempo 123 2>/dev/null || s tempo 123
+s tempo 123
 s set transport.swing 0.3
 
 # Notes played live during the render land on frames that no block size
