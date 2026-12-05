@@ -27,6 +27,7 @@ seat: string | null,
 auto_seat: boolean | null, 
 /**
  * What the client is: a daemon joining as a bridge says `bridge`
- * (RFC 0014). Omitted for ordinary clients.
+ * (RFC 0014). Omitted for ordinary clients. Informational: nothing
+ * is refused by it yet.
  */
 role: Role | null, };

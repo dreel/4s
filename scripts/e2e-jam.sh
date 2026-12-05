@@ -113,12 +113,12 @@ EPOCH=$(on a --json jam follow | python3 -c "import json, sys; print(json.load(s
 SEQ=$(on a --json jam | python3 -c "import json, sys; print(json.load(sys.stdin)['seq'])")
 s a set drums.clap.level 0.3
 s a set drums.clap.decay 0.3
-check "the ops since a seq are enough to catch up" "2 ops" on a jam follow --epoch "$EPOCH" --since "$SEQ"
+check "the ops since a seq are enough to catch up" $'\n2 ops' on a jam follow --epoch "$EPOCH" --since "$SEQ"
 check "an older epoch gets a snapshot" "snapshot:" on a jam follow --epoch old --since "$SEQ"
 P='{"path":"drums.kick.tune","value":0.3}'
 FIRST=$(on a --json jam submit dup-1 param.set "$P")
 check "a request sent twice with one op id runs once" "$FIRST" on a --json jam submit dup-1 param.set "$P"
-check "(one journal entry)" "1" sh -c "FOURS_DATA_DIR=$TMP/a $BIN journal --limit 200 | grep -c drums.kick.tune"
+check "(one journal entry)" "one" sh -c "FOURS_DATA_DIR=$TMP/a $BIN journal --limit 200 | grep -c drums.kick.tune | sed 's/^1$/one/'"
 
 # Kill a bridge; the jam goes on; it comes back and catches up, here over a
 # slow, lossy link (40 ms, 20 ms of jitter, one message in ten drops it).

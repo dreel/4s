@@ -202,7 +202,7 @@ Implemented:
 
 - **Jams** (RFC 0014): `session.hello` says the daemon's `role`
   (`authority` or `bridge`), and a daemon joining as a bridge says
-  `role: "bridge"`. Bridges use `replica.follow`, `replica.submit`, and
+  `role: "bridge"` (not enforced yet). Bridges use `replica.follow`, `replica.submit`, and
   `replica.ping` on the authority, and receive `replica_op` and
   `replica_hash` events; see the RFC's "Phase 2 as built".
 

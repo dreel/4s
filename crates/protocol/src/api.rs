@@ -117,7 +117,8 @@ pub struct HelloParams {
     #[serde(default)]
     pub auto_seat: Option<bool>,
     /// What the client is: a daemon joining as a bridge says `bridge`
-    /// (RFC 0014). Omitted for ordinary clients.
+    /// (RFC 0014). Omitted for ordinary clients. Informational: nothing
+    /// is refused by it yet.
     #[serde(default)]
     pub role: Option<Role>,
 }
@@ -219,8 +220,9 @@ pub struct ReplicaSnapshot {
 /// A request a bridge forwards for one of its own clients.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 pub struct ReplicaSubmitParams {
-    /// Unique per request from this bridge: a request sent again after a
-    /// reconnect is run once.
+    /// Unique among every bridge's requests (a bridge uses its own run's
+    /// id plus a counter): the authority keeps answers by it alone, so a
+    /// request sent again after a reconnect runs once.
     pub op: String,
     /// The bridge's client (its own connection id): its seat, held undo
     /// group, and notes on the authority.

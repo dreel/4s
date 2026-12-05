@@ -149,6 +149,11 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   another protocol version) is retried every 5 s like a network error;
   stop and report it in `4s jam` instead. No `wss://` yet (the RFC wants
   TLS for a non-local authority), and no `peers.changed` event.
+- (2026-12-05, part 1 review) jam hashes: `replica_tick` sends no hash
+  while the replicated state has changed without a journal entry (none
+  known today: the transport stops only on request), so checks would pause
+  until the next edit. If the daemon ever changes it on its own (a song
+  end that stops), emit an op for it.
 - (2026-12-05, RFC 0014 phase 2) jam cost: while bridges follow, the
   authority builds the whole replicated doc after every journal entry to
   diff it (`Core::replica_entry`), and a bridge hashes it after every op.
