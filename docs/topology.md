@@ -4,6 +4,11 @@
 with several collaborators connected to one shared engine. This doc describes
 how daemons, clients, and controllers are arranged.
 
+> **Proposed redesign:** [RFC 0014](rfcs/0014-remote-jamming.md) replaces
+> the audio-less bridge below with replicas that render audio locally and
+> an authority that orders edits. This doc describes the current plan until
+> that RFC is accepted and built.
+
 ## One binary, two roles
 
 `4sd` runs in one of two roles:
