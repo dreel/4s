@@ -589,11 +589,13 @@ impl Session<'_> {
                             }
                             Some(Pending::Clock) => {
                                 let received = clock.now();
-                                let Ok(info) = result.and_then(|r| serde_json::from_value::<ClockInfo>(r).map_err(|e| RpcError::failed(e.to_string()))) else {
-                                    continue;
-                                };
-                                let Some(sent) = info.sent else { continue };
-                                self.core.lock().unwrap().clock_exchange(crate::clock::Exchange { sent, remote: info.now, received });
+                                let info = result.ok().and_then(|r| serde_json::from_value::<ClockInfo>(r).ok());
+                                match info.as_ref().and_then(|i| Some((i.sent?, i.now))) {
+                                    Some((sent, remote)) => self.core.lock().unwrap().clock_exchange(crate::clock::Exchange { sent, remote, received }),
+                                    None => tracing::warn!("jam: a clock.ping failed"),
+                                }
+                                // A failed ping counts too: the bridge follows
+                                // anyway (with fewer exchanges) rather than stall.
                                 exchanges += 1;
                                 if !follow_sent {
                                     if exchanges < CLOCK_FIRST {

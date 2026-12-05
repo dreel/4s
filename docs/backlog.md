@@ -162,7 +162,9 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   stops the transport stops each replica's engine on its own, as before
   (no op). A count-in recorded on the authority plays its clicks on
   bridges only when the op arrives in time (a late bridge jumps in at the
-  song's bar lines).
+  song's bar lines). With bridges following, a stop ends a take and
+  settles waiting launches when it is asked for, D before the engines
+  stop: notes played in between are not in the take.
 - (2026-12-05, RFC 0014 phase 3) jam clock: the clock estimate assumes the
   link's two directions take as long; an asymmetric route (a slow uplink)
   offsets it by half the difference, which no ping exchange can see.

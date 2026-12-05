@@ -108,6 +108,7 @@ check "each bridge estimates the authority's clock within 1 ms" "b " offset_erro
 check "(both of them, the slow link too)" "ok, c" offset_errors a b c
 s a device add lfo
 s a set lfo.1.sync 0
+sleep 0.5 # the engine reports the LFO's anchor
 check "a snapshot carries the beat clock and free LFO phases" "1 free lfo anchor" on a jam follow
 check "the playout delay defaults to 40 ms" "delay 40 ms" on b jam delay
 s b jam delay 60ms
@@ -134,7 +135,43 @@ bar = 4 * 60 / 133
 k = (wall("c") - wall("a")) / bar
 print(f"bar line {round(k)} after the start (off by {abs(k - round(k)) * bar * 1000:.3f} ms)" if k > 0.5 and abs(k - round(k)) * bar < 0.001 else f"not on a bar line: {k:.4f} bars")
 ' a c
+# Where each daemon's song is, as the authority's session time at which it
+# was at tick 0 (the transport's tick against the system clock, the latest
+# of a few reads: feedback only lags).
+song_zero() {
+  py '
+tempo = 133
+out = {}
+for d in ds:
+    best = None
+    for _ in range(25):
+        w0 = time.time(); t = run(d, "state")["transport"]["tick"]; w1 = time.time()
+        if t is None: continue
+        z = w1 - t / 96 * 60 / tempo
+        best = z if best is None else max(best, z)
+    out[d] = best
+spread = max(abs(out[d] - out["a"]) for d in ds) * 1000
+print(("together" if spread < 15 else "apart") + f" within {spread:.1f} ms", {d: round((out[d]-out["a"])*1000,1) for d in ds})
+' "$@"
+}
+s a locate 3
+sleep 2.5
+check "a locate while playing lands on the same bar line everywhere" "together" song_zero a b c
+check "(without a jump)" "jumps 1" on c clock
+
+# A bridge that joins while playing queues its start on a bar line; a stop
+# that comes first must not be overtaken by it.
+s c daemon stop --force
+s a tempo 40 # a bar is 6 s
+sleep 2
+start c --join "$URL" --sim-network 30,1,0
+py 'wait(lambda: run("c", "state")["transport"]["playing"], 15)' c
 s a stop
+sleep 7
+check "a stop before a joining bridge's queued start keeps it stopped" "engine stopped" py '
+st = clock("c")["started"]
+print("engine stopped" if st is None else f"engine playing since {st}")
+' c
 check "stop reaches everyone" "stopped" py 'print("stopped" if wait(lambda: not any(run(d, "state")["transport"]["playing"] for d in ds)) else "playing")' a b c
 
 echo "all $pass checks passed"

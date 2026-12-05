@@ -47,7 +47,8 @@ phase_ms: number | null,
  */
 relocations: number, 
 /**
- * When the transport last started, in this daemon's session time,
- * and in the authority's (the same on an authority).
+ * When the engine's transport started, in this daemon's session
+ * time, and in the authority's (the same on an authority); none
+ * while it is stopped.
  */
 started: number | null, started_authority: number | null, };

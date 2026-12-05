@@ -64,7 +64,7 @@ pub(crate) struct Timing {
     rate: f64,
     phase: Option<f64>,
     relocations: u32,
-    /// When the engine last started, in local session time.
+    /// When the engine started, in local session time, while it plays.
     started: Option<f64>,
     /// A bridge applying a timed tempo change sends it for this local
     /// session time (`set_param`), or late, then sets the beat clock.
@@ -135,6 +135,13 @@ impl Core {
         self.params.iter().find(|p| p.info.path == "transport.tempo").map_or(120.0, |p| p.value).clamp(20.0, 300.0)
     }
 
+    /// When the last transport change queued in the engine takes effect,
+    /// if that is still ahead: a later one must not run before it.
+    fn queued_transport(&self) -> Option<f64> {
+        let now = self.timing.clock.now();
+        (self.timing.last_at > now).then_some(self.timing.last_at)
+    }
+
     /// An authority with bridges: when a transport change takes effect,
     /// in its session time (`bar`: on a bar line, when playing).
     fn schedule_at(&mut self, bar: bool) -> f64 {
@@ -151,7 +158,9 @@ impl Core {
     /// Start the engine (`Command::Play`), at once or as the jam schedules
     /// it, and set the beat clock it starts.
     pub(super) fn start_engine(&mut self, count_in: u32) {
-        let beat = (self.locate as f64 - count_in as f64) / PPQ as f64;
+        // The engine counts in whole bars.
+        let bars = (count_in as u64).div_ceil(TICKS_PER_BAR as u64) * TICKS_PER_BAR as u64;
+        let beat = (self.locate as f64 - bars as f64) / PPQ as f64;
         let cmd = Command::Play { count_in };
         let sent = if self.jam_scheduled() {
             let at = self.schedule_at(true);
@@ -196,7 +205,13 @@ impl Core {
                 let now = self.timing.clock.now();
                 self.timing.grid.shift = tick as f64 - self.timing.grid.beat_at(now) * PPQ as f64;
             }
-            self.send(Command::Locate { tick });
+            // After a transport change still queued (a stop), not before it.
+            match self.queued_transport() {
+                Some(t) => {
+                    self.send_at(t, Command::Locate { tick });
+                }
+                None => self.send(Command::Locate { tick }),
+            }
         }
     }
 
@@ -272,6 +287,7 @@ impl Core {
                 self.timing.lfos.insert((slot, lfo), (from, cycles, hz));
             }
             Feedback::Started { time } => self.timing.started = Some(time),
+            Feedback::Stopped { .. } => self.timing.started = None,
             Feedback::Step { tick, time, .. } if self.replica.role == Role::Bridge && tick % PPQ as u64 == 0 => {
                 self.keep_beat(tick, time);
             }
@@ -406,13 +422,16 @@ impl Core {
         let now = self.timing.clock.now();
         // When it takes effect here; none if that has passed (or is too
         // close to reach the engine in time).
-        let ahead = timing.and_then(|t| self.local_time(t.at)).filter(|t| *t > now + 0.005);
+        // Never before a transport change already queued (a jump onto the
+        // beat): the engine applies timed commands in time order.
+        let ahead = timing.and_then(|t| self.local_time(t.at)).filter(|t| *t > now + 0.005).map(|t| t.max(self.timing.last_at));
         if let Some(tick) = locate {
             self.locate = tick;
             self.emit(origin, Event::Located { tick });
             if self.playing && playing != Some(false) && playing != Some(true) {
                 match ahead {
                     Some(t) => {
+                        self.timing.last_at = t;
                         self.send_at(t, Command::Locate { tick });
                     }
                     None => self.jump_to_beat(origin),
@@ -424,6 +443,7 @@ impl Core {
         match playing {
             Some(true) => match (ahead, timing) {
                 (Some(t), Some(tm)) => {
+                    self.timing.last_at = t;
                     let tick = self.locate;
                     self.send_at(t, Command::Locate { tick });
                     if self.send_at(t, Command::Play { count_in: tm.count_in }) {
@@ -440,8 +460,9 @@ impl Core {
     }
 
     fn bridge_stop(&mut self, at: Option<f64>, origin: &str) {
-        match at {
+        match at.or(self.queued_transport()) {
             Some(t) => {
+                self.timing.last_at = t;
                 self.send_at(t, Command::Stop);
             }
             None => self.send(Command::Stop),
@@ -474,6 +495,7 @@ impl Core {
             tick = start + (tick - start) % (end - start);
         }
         let t = at - offset;
+        self.timing.last_at = self.timing.last_at.max(t);
         let sr = self.sample_rate as f64;
         self.send_at(t, Command::Locate { tick: tick.min(u32::MAX as u64) as u32 });
         if self.send_at(t, Command::Play { count_in: 0 }) {

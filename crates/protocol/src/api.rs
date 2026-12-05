@@ -227,8 +227,9 @@ pub struct ClockInfo {
     /// Times a bridge jumped to the authority's beat instead of slewing
     /// (joining while playing, or an error over 50 ms).
     pub relocations: u32,
-    /// When the transport last started, in this daemon's session time,
-    /// and in the authority's (the same on an authority).
+    /// When the engine's transport started, in this daemon's session
+    /// time, and in the authority's (the same on an authority); none
+    /// while it is stopped.
     pub started: Option<f64>,
     pub started_authority: Option<f64>,
 }
