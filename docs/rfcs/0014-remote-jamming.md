@@ -1,0 +1,612 @@
+# RFC 0014: Remote jamming with replicated daemons
+
+- Status: accepted
+- Author: Sam (dreel), drafted with Claude
+- Created: 2026-12-05
+- Revised: 2026-12-05 (Sam: local daemon is the authority by default;
+  interval mode, track claims or locks, and NAT traversal deferred)
+- Discussion: the `jam-rfc` PR
+
+## Summary
+
+Let several people play one 4S project together over the internet. Every
+`4sd` becomes a **replica** of the session's state, and one replica is the
+**authority**: it orders every edit and settles conflicts. A replica on a
+player's laptop is a **bridge**. It applies that player's edits at once
+(optimistically) and renders the audio locally, so you hear your own
+playing with no network delay; it reconciles when the authority's answer
+comes back. Sequenced material plays identically on every replica because
+every replica has the same state and the same clock, so only edits and live
+performance events cross the network, never audio. Live notes are
+timestamped and played on other replicas a fixed delay later, tens of
+milliseconds within a region. Every daemon is its own authority by default,
+which is today's solo setup; joining someone else's authority (another
+player's laptop, or a headless one in the cloud) turns it into a bridge.
+
+This would replace the planned audio-less bridge in [topology.md](../topology.md),
+which forwards everything upstream and so can only play sound at the
+engine.
+
+## Motivation
+
+[topology.md](../topology.md) already promises remote and collaborative
+setups, but the design there has one engine that renders all audio and thin
+bridges that only proxy RPCs and MIDI. That works for one person driving a
+remote engine from the same room as its speakers. It does not work for a
+jam: a player in another city has no audio unless the engine streams it to
+them, and then their own keypresses take a full round trip (bridge to
+engine, render, stream back) before they hear them. Above roughly 20 to 30
+ms that feels broken to a performer, and it is more than that between most
+cities.
+
+Rendering locally fixes the player's own latency, but only if every replica
+agrees on the state, the clock, and what the DSP does with them. The
+pieces that make this possible mostly exist: the journal already records
+each edit as `{method, params, changes}` keyed by stable state keys, undo is
+per user and already skips keys someone else changed (RFC 0006), seats keep
+each player's focus and bindings (RFC 0007), and the engine is a pure
+function of its parameters and commands apart from a few places listed
+under [Determinism](#determinism). Without this RFC, "collaboration"
+means taking turns on one machine.
+
+## Design
+
+### Roles and terms
+
+| Term | What it is |
+|------|------------|
+| **Client** | The UI, the CLI, the assistant, an agent. Unchanged: talks JSON-RPC to one daemon. |
+| **Replica** | Any `4sd` in a session. Holds the full project state, runs the sequencer clock, and renders audio if it has an audio device (`--no-audio` makes it headless). |
+| **Authority** | The one replica that orders edits, allocates ids, and settles conflicts. Its journal is the session's history. May be headless (in the cloud). |
+| **Bridge** | A replica that follows an authority. Owns its local MIDI gear, serves local clients, applies their edits optimistically, and plays everyone's events locally. |
+
+**Default: your own daemon is the authority.** A daemon starts as an
+authority, exactly as today, and other players can join it. It becomes a
+bridge only when you choose to join another authority (`4s jam join
+<url>`): another player's laptop or a headless authority in the cloud.
+`4s jam leave` makes it an authority again, keeping the state it had (a
+local copy of the jam to carry on with or save). The player whose daemon is
+the authority hears and sees everything with no network delay and never
+has an edit rolled back; the others go through their bridges.
+
+`Role::Engine` becomes `Role::Authority`, and the unused `Role::Bridge`
+gets its meaning here. Audio is orthogonal to role. A solo daemon is an
+authority with audio, exactly as today.
+
+### Topologies
+
+Solo, or one person driving a remote engine directly (an agent on a
+headless authority, or debugging with `--host`):
+
+```mermaid
+flowchart LR
+  subgraph laptop["Laptop"]
+    UI[UI] --> A
+    CLI[CLI] --> A
+    MIDI[Akai / Block] --> A
+    A["4sd authority<br/>state + clock + audio"] --> OUT((speakers))
+  end
+```
+
+```mermaid
+flowchart LR
+  UI[UI / CLI / agent] -- "JSON-RPC over WAN<br/>no local audio" --> A["4sd authority<br/>(cloud, --no-audio)"]
+```
+
+A jam, default setup: Alice's daemon stays the authority, and Bob joins
+it, which makes his daemon a bridge.
+
+```mermaid
+flowchart LR
+  subgraph alice["Alice's laptop (hosting)"]
+    UIa[UI / CLI] --> Aa
+    Ma[Akai] --> Aa
+    Aa["4sd authority<br/>orders edits, settles conflicts<br/>replica + audio"] --> Sa((speakers))
+  end
+  subgraph bob["Bob's laptop (joined)"]
+    UIb[UI / CLI] --> Bb
+    Mb[Block] --> Bb
+    Bb["4sd bridge<br/>replica + audio"] --> Sb((speakers))
+  end
+  Bb <-- "ops, perf events,<br/>clock pings, blobs" --> Aa
+```
+
+Or everyone joins a headless authority in the cloud, which keeps the paths
+even when no player is in the middle:
+
+```mermaid
+flowchart LR
+  subgraph alice["Alice's laptop"]
+    UIa[UI / CLI] --> Ba
+    Ma[Akai] --> Ba
+    Ba["4sd bridge<br/>replica + audio"] --> Sa((speakers))
+  end
+  subgraph bob["Bob's laptop"]
+    UIb[UI / CLI] --> Bb
+    Mb[Block] --> Bb
+    Bb["4sd bridge<br/>replica + audio"] --> Sb((speakers))
+  end
+  subgraph cloud["Cloud"]
+    AS["4sd authority (--no-audio)<br/>orders edits, settles conflicts"]
+  end
+  Ba <-- "ops, perf events,<br/>clock pings, blobs" --> AS
+  Bb <-- "ops, perf events,<br/>clock pings, blobs" --> AS
+```
+
+Hub and spoke stays: bridges only talk to the authority, so there is one
+order of edits and no merging between peers. Clients still talk only to
+their local daemon, so the UI is identical in every setup.
+
+### What crosses the network
+
+Three kinds of traffic, each with its own rules:
+
+1. **Ops**: edits to project state (params, steps, clip notes, devices,
+   seats, the song, transport). Ordered by the authority, journaled,
+   replicated to every bridge. Optimistic on the bridge where safe.
+2. **Performance events**: live notes, pad hits, and knob moves while
+   performing. Timestamped at their source in session time and played on
+   every other replica at `timestamp + playout delay`. They do not
+   conflict (two people's notes simply both sound), so they are never
+   rolled back.
+3. **Session plumbing**: clock pings, snapshots and state hashes,
+   sample blobs, presence (who is connected, their latency).
+
+Audio never crosses the network, except for the optional listener stream
+in [Open questions](#open-questions).
+
+### Clock and session time
+
+The authority's clock defines **session time**, in seconds since the
+session's epoch. Each bridge estimates its offset to it with an NTP-style
+exchange (`clock.ping`: bridge send time, authority receive and send
+times, bridge receive time), every second at first and then every few
+seconds, keeping the estimate from the lowest-RTT samples of the last
+minute. Expected error is under 1 ms on a stable link.
+
+Musical time is a function of session time: the transport's start time,
+start beat, and tempo map are replicated state, so every replica computes
+the same beat for the same session time. Each replica's sequencer runs off
+its own audio device clock (it must, to stay glitch-free), and audio
+clocks differ by tens of ppm. A bridge therefore runs a phase-locked loop:
+it compares its beat position against the beat session time implies and
+trims its effective sample rate by at most 0.05% (inaudible) until the
+error is back under one millisecond. A jump larger than 50 ms (a laptop
+waking from sleep) relocates instead of slewing.
+
+Transport changes are scheduled, not immediate: `transport.play` from any
+player is stamped by the authority to start on the next bar boundary at
+least `D` in the future, so every replica starts on the same downbeat.
+Tempo changes take effect on the next bar the same way.
+
+### Timestamped playout
+
+Every live event is stamped at its source with the session time it was
+played (the bridge reads MIDI timestamps from the driver and converts) and
+travels as `perf.event {t, user, seat, device, kind, data}`. The source
+replica plays it immediately. Every other replica schedules it for
+`t + D`, where `D` is the playout delay, and renders it at that exact
+sample (see [sample-accurate commands](#determinism)). An event that
+arrives after `t + D` is played immediately and counted as late; the
+presence panel shows each peer's late rate so `D` can be tuned.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Alice's bridge
+  participant AS as Authority
+  participant B as Bob's bridge
+  Note over A: Alice hits C3 at t = 10.000
+  A->>A: play now (Alice hears it at once)
+  A->>AS: perf.event {t: 10.000, note C3}
+  Note over AS: arrives t ≈ 10.018
+  AS->>AS: schedule at t + D = 10.040 (if it renders audio)
+  AS->>B: relay
+  Note over B: arrives t ≈ 10.031
+  B->>B: schedule at t + D = 10.040
+  Note over B: Bob hears C3 at 10.040, 40 ms after Alice played it
+```
+
+The same timeline as a chart, with `D` = 40 ms:
+
+```mermaid
+gantt
+  title Playout with D = 40 ms (times in ms after Alice plays)
+  dateFormat x
+  axisFormat %L ms
+  section Alice
+  plays and hears C3          :milestone, 0, 0
+  section Network
+  Alice to authority (18 ms)  :0, 18
+  authority to Bob (13 ms)    :18, 31
+  jitter margin               :31, 40
+  section Bob
+  hears C3                    :milestone, 40, 40
+```
+
+`D` is set per session (`jam.delay`), default 40 ms, from the measured
+worst one-way path plus a jitter margin. Each player hears the others `D`
+late relative to their own beat. That is fine for most parts at regional
+distances and is how it feels to play in a big room. Sequenced clips are
+not delayed: they are state, so they play in sync everywhere. `D` replaces
+RFC 0007's per-bridge remote-input delay (`4sd --input-latency`, default
+20 ms), which was the same idea for a bridge with no audio.
+
+Recording uses the source timestamp, never the playout time, so a take
+lands where its player played it, on every replica (this extends RFC
+0008's output-latency placement to network time). As today, notes and
+lane points are written into the clip while the take runs: on a bridge
+each is an op (optimistic on the recording bridge), so the other players
+see the take appear as it is played.
+
+Knob moves while performing are both: the source replica applies them at
+once, they travel as timestamped `perf.event`s so other replicas apply them
+at `t + D` as automation would, and the gesture's final value becomes one
+op so the state converges. Ops still apply to the confirmed state in
+`seq` order as soon as they arrive (so state hashes always agree), but
+until the gesture's last `perf.event` has played (`t_last + D`), what a
+remote replica plays and shows for that key follows the delayed events,
+so a control never jumps to the final value and then steps back through
+the gesture. On the source
+bridge the gesture's ops are ordinary pending ops, so an early
+confirmation never pulls the knob back while later moves are pending (rule
+3 under [Optimistic edits](#optimistic-edits-and-reconciliation)). Held notes belong to `(user, device)`: when the
+authority loses a bridge, it emits note-offs for that bridge's held notes
+stamped at the moment it noticed, to every replica.
+
+### Latency realities
+
+Light in fiber covers about 200 km per millisecond, and real routes are
+longer than straight lines; add each player's audio buffer (3 to 10 ms) and
+some jitter. Rough one-way figures:
+
+| Distance | Typical one-way | Playable? |
+|----------|-----------------|------|
+| Same building / LAN | under 2 ms | yes, D = 10 to 20 ms |
+| Same city | 3 to 10 ms | yes, D = 20 to 30 ms |
+| Region (up to ~1,500 km) | 10 to 30 ms | yes, D = 30 to 60 ms |
+| Across a continent | 35 to 60 ms | slow or sparse parts only |
+| Intercontinental | 70 to 150 ms | not for tight playing; needs interval mode (deferred) |
+
+Players can tolerate roughly 20 to 30 ms of delay between each other
+before tight rhythmic playing suffers (this is the range networked-music
+studies keep finding). `D` covers the worst path through the authority,
+so with the default (the host's laptop as authority) it is the host's link
+to the farthest player; between two players that is just the link between
+them. With three or more spread out, a cloud authority in a central region
+keeps paths even.
+
+### Replicated state
+
+**Join.** A bridge connects with `session.hello {role: "bridge"}` and calls
+`replica.join`, which returns a **snapshot**: the project document (as
+saved, with sample references as hashes), the journal sequence number it
+reflects, the transport and tempo map, held notes, seats, and peers. The
+bridge loads it as it would a project and then follows the op stream from
+that sequence number. Delay tails and voices in flight are not part of the
+snapshot; a late joiner starts hearing from the join point.
+
+**Op stream.** The authority executes each op as today and journals it.
+The journal entry already says exactly what changed: `changes: [{key,
+before, after}]`. That entry (plus the client op id below) is what
+replicas receive as `replica.op`. Bridges apply the `changes` by key; they
+do not re-execute the method. This keeps replicas in lockstep with the
+authority even where executing a method depends on hidden state (id
+allocation, "next free channel") and makes replay and replication the same
+code path.
+
+**Drift detection.** Every few seconds the authority publishes
+`replica.hash {seq, hash}` over the canonical state. Bridges compare it
+with the hash of their confirmed state at that `seq`, never including
+their pending overlay: a bridge that has not reached that `seq` yet keeps
+the hash until it does, and one already past it ignores it. A bridge that
+disagrees at the same `seq` logs it (with `4s journal export` material for
+a bug report) and re-snapshots. A mismatch is always a bug; this turns it
+into a visible, reproducible one instead of a silent divergence.
+
+**Reconnect.** A bridge that drops reconnects and asks for ops since its
+last confirmed `seq`; the authority keeps enough journal in memory to
+serve that, and falls back to a snapshot when it doesn't. Pending ops are
+resent with their original op ids, which the authority deduplicates.
+
+### Optimistic edits and reconciliation
+
+A bridge keeps two layers: the **confirmed** state (everything the
+authority has sent) and a **pending overlay**: the local player's
+unconfirmed ops, in the order they were made, each with its predicted
+changes. What the bridge plays and its UI shows is confirmed state with the
+pending ops applied on top, oldest first.
+
+Rules:
+
+1. A local op is executed against the displayed state to predict its
+   `changes`. The predicted `after` values go into the overlay under a
+   fresh op id, and the op is sent upstream with that id. The player hears
+   and sees it now.
+2. A remote `replica.op` is applied to the confirmed state. If it touches
+   a key in the overlay, the overlay keeps winning locally for now: the
+   authority has not ordered our op yet, so ours may still come after it.
+3. When our own op comes back confirmed, that op leaves the overlay. The
+   confirmed state already holds the authority's result. A key stays
+   overlaid while a later pending op still touches it (a knob gesture or
+   quick toggles leave several ops on one key in flight), so confirming an
+   early one never flickers back to an older value. If the result matches
+   the prediction (the usual case) nothing audible happens.
+4. If the authority rejects the op, or its `changes` differ from the
+   prediction, the op leaves the overlay all the same and the bridge now
+   shows the authority's values (under any later pending ops): that is the
+   rollback. The UI flashes the
+   control, and the journal entry says who won.
+
+Because the authority applies ops in arrival order and the overlay holds
+only until our op is ordered, every bridge ends with the authority's
+result. That is the convergence argument; the hash check catches anything
+that escapes it.
+
+Edits that touch different keys never conflict, which is the common case
+in a jam (different tracks, different seats).
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant UI as Alice's UI
+  participant A as Alice's bridge
+  participant AS as Authority
+  participant B as Bob's bridge
+  UI->>A: param.set bass.cutoff 0.7
+  A->>A: predict changes, put in overlay (op a17)
+  Note over A: Alice hears the new cutoff now
+  A-->>UI: ok (state: 0.7, pending)
+  A->>AS: op a17: param.set bass.cutoff 0.7
+  AS->>AS: execute, journal seq 412
+  AS->>A: replica.op seq 412 (op a17, changes)
+  AS->>B: replica.op seq 412
+  A->>A: confirm: drop a17 from overlay
+  B->>B: apply changes: Bob hears 0.7
+```
+
+A conflict: Alice and Bob set the same step at nearly the same time. The
+authority receives Bob's first, so Alice's is ordered last and wins
+everywhere, including on Bob's bridge, which briefly showed its own value.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Alice's bridge
+  participant AS as Authority
+  participant B as Bob's bridge
+  A->>A: overlay: step drums.kick.3 = on (a18)
+  B->>B: overlay: step drums.kick.3 = off (b9)
+  B->>AS: op b9
+  A->>AS: op a18
+  AS->>AS: seq 413 = b9 (off)
+  AS->>AS: seq 414 = a18 (on)
+  AS->>A: seq 413 (b9: off)
+  Note over A: key is in Alice's overlay: keep showing on
+  AS->>B: seq 413 (b9: off)
+  B->>B: confirm b9, drop overlay: off
+  AS->>A: seq 414 (a18: on)
+  A->>A: confirm a18: on
+  AS->>B: seq 414 (a18: on)
+  Note over B: Bob's step flips to on (Alice's edit came last)
+```
+
+**Which ops are optimistic.** An op is optimistic only if its result is a
+pure function of the displayed state and its params:
+
+- Yes: `param.set`, step and note set/clear with explicit values, seat
+  focus, mute/solo, lane points, clip launch (it is scheduled anyway).
+  Relative ops are rewritten into absolute ones at the bridge before
+  sending: a pad *toggle* is sent as *set to on/off*, which is what the
+  player saw.
+- No (wait for the authority, about one round trip; the UI shows them as
+  pending): ops that allocate ids or reshape structure (`instrument.add`,
+  `clip.new`, `channel.add`, `device.add`, moves), undo/redo, project load
+  and import, and anything that touches files. Bridges may later get id
+  blocks reserved from the authority to make `clip.new` and friends
+  optimistic; not in the first version.
+
+**No claims or locks in the first version.** Every key is last writer
+wins at the authority, knobs included: if two people drag one knob at
+once, it jumps between their values until one lets go. Gesture leases on a
+key and track claims per seat are possible later additions (see
+[Deferred](#deferred)).
+
+**Undo** runs on the authority, unchanged: per user, skipping keys someone
+else changed since (RFC 0006). Its result reaches everyone as an op.
+
+### Seats and MIDI
+
+A bridge has the whole project, seats included, so it resolves its local
+devices' input itself instead of forwarding raw bytes: a Block press
+becomes the same `controller.press` op it would be on a solo daemon (sent
+as an op, so it is optimistic), and keys become `perf.event`s. LEDs come
+from the bridge's own displayed state, so local feedback is instant by
+construction. Each player joins a seat as today; the journal keeps
+`user` and `origin` (`midi:<port>@<bridge>`), so `4s journal --for bob`
+still answers "what did Bob do". `midi.input` keeps working against a
+daemon directly.
+
+### Samples
+
+Sample files are content-addressed. A project's sample reference gains a
+`hash` (SHA-256 of the bytes saved in the bundle), and replicas keep a
+blob cache under `<data_dir>/blobs/<hash>`. A bridge missing a blob fetches
+it from the authority with `blob.get` (chunked); a bridge loading a new
+sample uploads the bytes with the existing chunked `sample.upload` (its
+`MAX_UPLOAD_BYTES` and `MAX_UPLOAD_TOTAL_BYTES` caps apply), which now
+also returns the content hash, *before* sending the op that refers to
+them. The authority checks that the bytes hash to the claimed
+SHA-256 and caps each blob's size and the cache's total size (oldest
+unreferenced blobs go first). Until a blob arrives, the pad is silent on that replica
+and its UI shows it downloading. Analysis results (RFC 0011's decode cache,
+song analysis) are recomputed locally from the bytes; they are a function
+of them.
+
+### Determinism
+
+Replicas render the same audio only if the engine is a pure function of
+state plus timestamped events. Today it nearly is. The gaps, all in the
+engine crate:
+
+| Gap today | Fix |
+|-----------|-----|
+| Commands apply at the start of the next audio block (`RtEngine::process` drains the ring, then renders), so timing depends on each machine's buffer size. | Timestamped commands: carry a target session-sample, and the engine splits a block to apply each at its exact frame. Untimestamped local commands keep today's behavior. |
+| Free LFOs accumulate cycles from engine start (`modulator.rs`, `l.free`), and the synced-LFO `beat` counter accumulates since the engine started too. | Derive both from session time and the transport (LFO phase = f(session time) for free LFOs, f(beat) for synced), so they agree on any replica whenever it joined. |
+| Sample-and-hold LFOs draw from a running xorshift state. | Draw from a hash of `(seed, cycle index)`, so the value for cycle N is the same everywhere. |
+| `dsp::Noise` (poly voices, 808 voices) is seeded once per voice and runs forever, so its sequence depends on everything that voice played before. | Reseed per note from a hash of `(instrument id, voice, note-on session-sample)`: the event's timestamp in session time, never the local device's sample count, which differs between replicas. The voice index is the same everywhere once events are ordered (next row). Noise is noise; making it reproducible costs nothing. |
+| Voice allocation depends on event order. | Events at the same sample are ordered by `(time, user, seq)` on every replica. |
+
+Floating point: the same build on the same CPU architecture renders
+bit-identically, which `4s render` comparisons can check. Across
+architectures (an ARM Mac and an x86 cloud authority) libm functions may
+differ in the last bit; that is inaudible, and it is not a correctness
+problem because replicas never exchange audio or derive state from it. The
+correctness bar is "identical state, identical event timing"; audio
+equality is a test tool, exact on one architecture and within a tolerance
+across them.
+
+### Protocol and CLI
+
+New methods (each with a CLI command, per API parity):
+
+| Method | CLI | Purpose |
+|--------|-----|---------|
+| `replica.join` | `4s jam join <url>` (and `4s daemon start --join <url>` as a shortcut) | This daemon joins another authority and becomes its bridge; returns a snapshot. Refuses while the local project has unsaved changes, like `4s journal replay` (`--force` to discard). Only local clients may call it, since it makes the daemon connect to a URL the caller gives. |
+| `replica.leave` | `4s jam leave` | Back to being its own authority, keeping the current state. |
+| `replica.status` | `4s jam` | Role, authority, seq, hash agreement, clock offset, pending ops. |
+| `replica.resync` | `4s jam resync` | Force a fresh snapshot. |
+| `clock.ping` | `4s clock` | Offset/RTT exchange; the CLI prints the estimate. |
+| `perf.event` | `4s perf C3 --at <t>` | A timestamped live event (also used by `4s render --input`). |
+| `jam.delay` | `4s jam delay 40ms` | The session's playout delay `D`, an authority op. |
+| `blob.get` | `4s blob get <hash>` | Fetch sample bytes by hash. (Uploads reuse `sample.upload`, which now also returns the hash.) |
+| `session.peers` | `4s peers` | Who is connected, their seat, RTT, late-event rate. |
+
+Events added: `replica.op`, `replica.hash`, `perf.event` (relayed), and
+`peers.changed`. `session.hello` gains `role`. Authentication uses the
+existing `--token`; TLS (`wss://`) is required for a non-local authority.
+
+**Identity.** A bridge is one connection carrying several players' local
+clients, so every op and `perf.event` it forwards names the `user` (and
+seat) of the local client that made it, and the authority journals it
+under that user. A bridge must name a user for each of its clients; the
+"no user means the host's user" default (an open backlog bug for remote
+clients) never applies to bridged traffic. In the first version the
+authority trusts what an authenticated bridge says about its users:
+anyone with the token is a trusted player.
+
+### Phases
+
+1. **Deterministic engine**: timestamped, sample-accurate commands; LFO
+   phases and noise derived from session time and seeds. Testable on one
+   machine: the same events at different buffer sizes render identical
+   audio.
+2. **Replication, not optimistic**: roles, `replica.join` snapshots, the op
+   stream applied by key, state hashes, reconnect. A bridge works as a
+   correct but laggy remote (every edit takes a round trip).
+3. **Clock and performance events**: clock sync, PLL, scheduled transport,
+   `perf.event` and the playout delay, held-note cleanup.
+4. **Optimistic overlay**: prediction, confirmation, rollback, op rewriting
+   (toggle to set), local seat resolution for MIDI.
+5. **Samples**: content hashes, blob cache, `blob.get`, hashes from `sample.upload`.
+6. Later: id-block reservation for optimistic structure edits, a listener
+   audio stream, and `topology.md` rewritten to describe what was built.
+
+## Impact on the principles
+
+- **Agent-drivable / API parity**: every new method has a CLI command
+  above; an agent can run a whole jam headlessly with two bridges and an
+  authority, and observe it through `4s jam`, `4s peers`, and the journal.
+- **Multiplayer / network transparency**: this is the principle's main
+  delivery. Clients still talk only to their local daemon, so the UI does
+  not change between solo and jam.
+- **Real-time safety**: the audio thread gains block splitting at event
+  times and hash-based seeding, both allocation-free and lock-free.
+  Replication, the overlay, hashing, and the clock PLL run on the control
+  side; the PLL hands the audio thread one rate trim through the existing
+  command ring.
+- **Validation**: see the validation plan; the key property (replicas
+  converge, and render the same) is checkable through real interfaces.
+- **Modularity**: replication is keyed by the same state keys the journal
+  uses, so new instruments and devices replicate without extra work as
+  long as their state is keyed and their DSP follows the determinism rules
+  (added to [extending.md](../extending.md) as a requirement).
+
+## Alternatives
+
+- **One engine streams audio to everyone** (JackTrip / the current
+  topology.md plan plus streaming). Everyone hears one identical mix, but
+  your own playing comes back a full round trip late, plus encode and
+  buffer delay. Fine for listeners, wrong for performers. Kept as a
+  possible listener feature.
+- **Lockstep** (every replica waits for everyone's input for a tick before
+  rendering, as in RTS games). Perfectly identical output, but it adds the
+  slowest round trip to your own playing.
+- **Peer-to-peer CRDT state.** No authority to host, but merging
+  structural edits (instrument removal against a concurrent note edit in
+  it) needs per-type merge rules, undo gets much harder, and the journal
+  stops being one history. The hub keeps one order of events; revisit only
+  if hosting an authority becomes a real obstacle.
+- **Bridges re-execute ops instead of applying changes.** Smaller
+  messages, but every hidden input to execution (id counters, file
+  access, decoded samples) would have to be replicated exactly. Changes are
+  already in the journal.
+
+## Migration and compatibility
+
+`PROTOCOL_VERSION` bumps (roles, new methods and events, timestamps on
+commands). `PROJECT_FORMAT_VERSION` bumps for sample hashes: the
+migration hashes existing bundle samples on load. A solo daemon behaves as
+today apart from the determinism fixes, which change noise and LFO phase
+slightly; render fixtures and journal recordings that depend on them get
+re-accepted (`4s journal replay --accept`) in phase 1. topology.md's
+"bridge" section and `midi.input` forwarding description are superseded
+and rewritten when phase 4 lands.
+
+## Validation plan
+
+- **Determinism (phase 1)**: render the same project and event list with
+  buffer sizes 64, 256, and 1024 and different start offsets; outputs must
+  be bit-identical. LFO and noise behavior checked the same way.
+- **Convergence (phases 2 and 4)**: `scripts/e2e-jam.sh` starts an
+  authority and two bridges in isolated data dirs on localhost, with a
+  bridge flag `--sim-network 40ms,10ms,1%` (delay, jitter, loss) for
+  testing. Two CLI agents edit concurrently (the same keys and different
+  ones, scripted for conflicts), then all three must report the same
+  `replica.status` hash at the same `seq`, and `4s render` from that state
+  must match across replicas.
+- **Rollback**: a scripted conflict where the bridge's prediction loses;
+  check the bridge shows the authority's value and the journal shows both
+  ops in authority order.
+- **Timing**: `perf.event`s from one bridge, rendered on another, land at
+  `t + D` within one sample (offline render of the recorded session).
+- **Recording**: a remote take recorded through the jam has the same note
+  positions as the same input recorded solo.
+- **Reconnect and held notes**: kill a bridge mid-note; the others get a
+  note-off; the bridge rejoins and converges.
+- **Manual**: Sam and a second player on two networks, first with Sam's
+  laptop as the authority and then with a cloud one, with `4s peers` showing RTT and late rates.
+
+## Deferred
+
+Decided against for the first version (Sam, 2026-12-05); the design leaves
+room for each.
+
+- **Interval mode** (NINJAM-style): `D` becomes one interval (say a bar),
+  so what Alice plays in bar 5 Bob hears in bar 6, in time with his bar 6.
+  It makes intercontinental jams playable. It needs only a different `D`
+  and transport scheduling bounded by the network delay rather than the
+  interval.
+- **Network connectivity**: a laptop authority behind a home router is
+  not reachable without a port forward, a tunnel, or a VPN. Getting
+  there is left to the players (or they use a cloud authority); no relay
+  or NAT hole punching in 4S for now.
+- **Claims and locks**: gesture leases on a key while someone drags it, and
+  seats claiming tracks so others' conflicting edits are rejected.
+
+## Open questions
+
+- Listener stream: a compressed mix from the authority (or a player) for
+  people who listen without a replica. Deferred.
+- Ableton Link for tempo sync with other software on each laptop, slaved
+  to session time.
