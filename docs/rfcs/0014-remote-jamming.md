@@ -4,7 +4,7 @@
 - Author: Sam (dreel), drafted with Claude
 - Created: 2026-12-05
 - Revised: 2026-12-05 (Sam: local daemon is the authority by default;
-  interval mode and track claims or locks deferred)
+  interval mode, track claims or locks, and NAT traversal deferred)
 - Discussion: the `jam-rfc` PR
 
 ## Summary
@@ -242,7 +242,10 @@ once, they travel as timestamped `perf.event`s so other replicas apply them
 at `t + D` as automation would, and the gesture's final value becomes one
 op so the state converges. A replica holds that op until the gesture's
 last `perf.event` has played (`t_last + D`), so a control never jumps to
-the final value and then steps back through the gesture. Held notes belong to `(user, device)`: when the
+the final value and then steps back through the gesture. On the source
+bridge the gesture's ops are ordinary pending ops, so an early
+confirmation never pulls the knob back while later moves are pending (rule
+3 under [Optimistic edits](#optimistic-edits-and-reconciliation)). Held notes belong to `(user, device)`: when the
 authority loses a bridge, it emits note-offs for that bridge's held notes
 stamped at the moment it noticed, to every replica.
 
@@ -290,7 +293,8 @@ code path.
 **Drift detection.** Every few seconds the authority publishes
 `replica.hash {seq, hash}` over the canonical state. Bridges compare it
 with the hash of their confirmed state at that `seq`, never including
-their pending overlay. A bridge that
+their pending overlay: a bridge that has not reached that `seq` yet keeps
+the hash until it does, and one already past it ignores it. A bridge that
 disagrees at the same `seq` logs it (with `4s journal export` material for
 a bug report) and re-snapshots. A mismatch is always a bug; this turns it
 into a visible, reproducible one instead of a silent divergence.
@@ -425,7 +429,9 @@ Sample files are content-addressed. A project's sample reference gains a
 blob cache under `<data_dir>/blobs/<hash>`. A bridge missing a blob fetches
 it from the authority with `blob.get` (chunked); a bridge loading a new
 sample uploads the bytes with `blob.put` *before* sending the op that
-refers to them. Until a blob arrives, the pad is silent on that replica
+refers to them. The authority checks that the bytes hash to the claimed
+SHA-256 and caps each blob's size and the cache's total size (oldest
+unreferenced blobs go first). Until a blob arrives, the pad is silent on that replica
 and its UI shows it downloading. Analysis results (RFC 0011's decode cache,
 song analysis) are recomputed locally from the bytes; they are a function
 of them.
@@ -441,7 +447,7 @@ engine crate:
 | Commands apply at the start of the next audio block (`RtEngine::process` drains the ring, then renders), so timing depends on each machine's buffer size. | Timestamped commands: carry a target session-sample, and the engine splits a block to apply each at its exact frame. Untimestamped local commands keep today's behavior. |
 | Free LFOs accumulate cycles from engine start (`modulator.rs`, `l.free`), and the synced-LFO `beat` counter accumulates since the engine started too. | Derive both from session time and the transport (LFO phase = f(session time) for free LFOs, f(beat) for synced), so they agree on any replica whenever it joined. |
 | Sample-and-hold LFOs draw from a running xorshift state. | Draw from a hash of `(seed, cycle index)`, so the value for cycle N is the same everywhere. |
-| `dsp::Noise` (poly voices, 808 voices) is seeded once per voice and runs forever, so its sequence depends on everything that voice played before. | Reseed per note from a hash of `(instrument id, voice, note-on sample time)`. Noise is noise; making it reproducible costs nothing. |
+| `dsp::Noise` (poly voices, 808 voices) is seeded once per voice and runs forever, so its sequence depends on everything that voice played before. | Reseed per note from a hash of `(instrument id, voice, note-on session-sample)`: the event's timestamp in session time, never the local device's sample count, which differs between replicas. The voice index is the same everywhere once events are ordered (next row). Noise is noise; making it reproducible costs nothing. |
 | Voice allocation depends on event order. | Events at the same sample are ordered by `(time, user, seq)` on every replica. |
 
 Floating point: the same build on the same CPU architecture renders
@@ -459,7 +465,7 @@ New methods (each with a CLI command, per API parity):
 
 | Method | CLI | Purpose |
 |--------|-----|---------|
-| `replica.join` | `4s jam join <url>` (and `4s daemon start --join <url>` as a shortcut) | This daemon joins another authority and becomes its bridge; returns a snapshot. |
+| `replica.join` | `4s jam join <url>` (and `4s daemon start --join <url>` as a shortcut) | This daemon joins another authority and becomes its bridge; returns a snapshot. Refuses while the local project has unsaved changes, like `project.load` (`--force` to discard). Only local clients may call it, since it makes the daemon connect to a URL the caller gives. |
 | `replica.leave` | `4s jam leave` | Back to being its own authority, keeping the current state. |
 | `replica.status` | `4s jam` | Role, authority, seq, hash agreement, clock offset, pending ops. |
 | `replica.resync` | `4s jam resync` | Force a fresh snapshot. |
@@ -575,6 +581,10 @@ room for each.
   It makes intercontinental jams playable. It needs only a different `D`
   and transport scheduling bounded by the network delay rather than the
   interval.
+- **Network connectivity**: a laptop authority behind a home router is
+  not reachable without a port forward, a tunnel, or a VPN. Getting
+  there is left to the players (or they use a cloud authority); no relay
+  or NAT hole punching in 4S for now.
 - **Claims and locks**: gesture leases on a key while someone drags it, and
   seats claiming tracks so others' conflicting edits are rejected.
 
@@ -582,9 +592,5 @@ room for each.
 
 - Listener stream: a compressed mix from the authority (or a player) for
   people who listen without a replica. Deferred.
-- NAT traversal: a laptop authority behind a home router is not reachable
-  without a port forward or a tunnel. Since the host's laptop is the
-  default authority, does the first version need a relay or hole punching,
-  or is "use a cloud authority, or a tunnel" acceptable at first?
 - Ableton Link for tempo sync with other software on each laptop, slaved
   to session time.
