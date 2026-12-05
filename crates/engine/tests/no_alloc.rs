@@ -75,8 +75,8 @@ fn process_never_allocates() {
         let cmds = vec![
             Command::SetChannelActive { ch: 0, active: true },
             Command::SetChannelActive { ch: 1, active: true },
-            Command::AddInstrument { slot: 0, instrument: instrument::make(InstrumentType::Tr808, sr as f32) },
-            Command::AddInstrument { slot: 1, instrument: instrument::make(InstrumentType::Tb303, sr as f32) },
+            Command::AddInstrument { slot: 0, instrument: instrument::make(InstrumentType::Tr808, sr as f32, "test") },
+            Command::AddInstrument { slot: 1, instrument: instrument::make(InstrumentType::Tb303, sr as f32, "test") },
             Command::SetRoute { slot: 0, output: 0, channel: Some(0) },
             Command::SetRoute { slot: 0, output: 1, channel: Some(1) },
             Command::SetRoute { slot: 1, output: 0, channel: Some(1) },
@@ -96,12 +96,12 @@ fn process_never_allocates() {
             Command::SetParam { target: ParamTarget::Effect { slot: 3, index: 8 }, value: 1.0 },
             Command::SetChain { ch: 1, slots: [3, 0, 0, 0, 0, 0, 0, 0], len: 1 },
             // A sampler (RFC 0010) with a sample on pad 1, played below.
-            Command::AddInstrument { slot: 2, instrument: instrument::make(InstrumentType::Sampler, sr as f32) },
+            Command::AddInstrument { slot: 2, instrument: instrument::make(InstrumentType::Sampler, sr as f32, "test") },
             Command::SetRoute { slot: 2, output: 0, channel: Some(1) },
             Command::SetSample { slot: 2, pad: 0, sample: Some(sample.clone()) },
             Command::NoteOn { slot: 2, note: 36, velocity: 1.0, gate: false },
             // A polyphonic synth playing a chord.
-            Command::AddInstrument { slot: 3, instrument: instrument::make(InstrumentType::Poly, sr as f32) },
+            Command::AddInstrument { slot: 3, instrument: instrument::make(InstrumentType::Poly, sr as f32, "test") },
             Command::SetRoute { slot: 3, output: 0, channel: Some(1) },
             Command::NoteOn { slot: 3, note: 60, velocity: 0.8, gate: false },
             Command::NoteOn { slot: 3, note: 64, velocity: 0.8, gate: false },

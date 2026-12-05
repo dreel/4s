@@ -93,6 +93,22 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Follow-ups
 
+- (2026-12-05, RFC 0014 phase 1) determinism: some instrument state still
+  carries history from earlier notes, so a replica that joins late can
+  differ until its voices start fresh: 808 hat and cowbell oscillator
+  phases (`voices.rs`, `Hat`, `Cowbell`), voice filters left mid-decay
+  when a voice goes quiet (`Kick::click_lp`, `Snare`, `Clap`, `Tom`), the
+  poly's vibrato LFO and bend glide (`poly.rs`, `lfo_phase`, `bend`), and
+  the 303's oscillator and filter (`tb303.rs`). Restart each from a fixed
+  state on a fresh note, or derive it from session time like the LFOs.
+- (2026-12-05, RFC 0014 phase 1) free LFOs re-anchor their phase when
+  their rate changes (`modulator.rs`, `Lfo::anchor`); the anchor is engine
+  state, so phase 2's snapshot must carry it (or rate changes must be
+  timed) for a joining replica's free LFOs to match. The same holds for a
+  device added live: `AddModulator` and its `SetParam`s
+  (`core/devices.rs`) can land in different cells, so its first advance
+  anchors at the default rate and the set rate re-anchors later.
+
 - (2026-12-05, RFC 0014 phase 1) live MIDI: notes from a device still play
   and record at the next cell after the core thread forwards them, not by
   their arrival time: the input callback ignores its timestamp
@@ -103,7 +119,9 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   mapping.
 - (2026-12-05, RFC 0014 phase 1) nothing in the daemon schedules timed
   commands live yet (`EngineLink::timed` is dropped in `main.rs`); phase 3's
-  playout at `t + D` is its first user.
+  playout at `t + D` is its first user. When it sends commands that hand
+  objects back (removals, auditions), the core's in-flight return budget
+  must count them (`rt.rs`, `RtEngine::process`).
 
 - (2026-11-07, #60 review) assistant `rpc` path params: `PATH_PARAMS` in
   `ui/assistant/schema.cjs` lists the engine-host path params by hand (a

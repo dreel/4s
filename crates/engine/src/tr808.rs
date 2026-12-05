@@ -33,6 +33,8 @@ pub struct Tr808 {
     strips: Vec<Strip>,
     params: [f32; NUM_TRACKS * VOICE_PARAMS],
     routed: [bool; NUM_TRACKS],
+    /// From the instrument's id: noise seeds hash it with each note.
+    seed: u32,
     /// Output buffers: main, then one per voice. Interleaved stereo.
     bufs: Vec<Vec<f32>>,
 }
@@ -58,6 +60,7 @@ impl Tr808 {
             strips,
             params,
             routed: [false; NUM_TRACKS],
+            seed: 0,
             bufs: (0..=NUM_TRACKS).map(|_| vec![0.0; MAX_BLOCK * 2]).collect(),
         }
     }
@@ -104,12 +107,12 @@ impl Tr808 {
         self.params[track * VOICE_PARAMS + p]
     }
 
-    fn play(&mut self, track: usize, velocity: f32) {
+    fn play(&mut self, track: usize, velocity: f32, seed: u32) {
         // Closed hat chokes open hat, as on the 808.
         if track == Voice::ClosedHat.index() {
             self.voices[Voice::OpenHat.index()].choke();
         }
-        let vp = VoiceParams { tune: self.p(track, TUNE), decay: self.p(track, DECAY), tone: self.p(track, TONE) };
+        let vp = VoiceParams { tune: self.p(track, TUNE), decay: self.p(track, DECAY), tone: self.p(track, TONE), seed };
         self.voices[track].trigger(velocity.clamp(0.0, 1.0), vp);
     }
 
@@ -140,6 +143,10 @@ impl Instrument for Tr808 {
         }
     }
 
+    fn set_seed(&mut self, seed: u32) {
+        self.seed = seed;
+    }
+
     fn set_routed(&mut self, output: usize, routed: bool) {
         if (1..=NUM_TRACKS).contains(&output) {
             self.routed[output - 1] = routed;
@@ -148,9 +155,9 @@ impl Instrument for Tr808 {
 
     /// GM drum notes play voices (`Voice::gm_note`); other notes do
     /// nothing. Drums are one-shot, so there is no `note_off`.
-    fn note_on(&mut self, note: u8, velocity: f32, _gate_samples: Option<f64>) -> Option<Hit> {
+    fn note_on(&mut self, note: u8, velocity: f32, _gate_samples: Option<f64>, at: u64) -> Option<Hit> {
         let voice = Voice::ALL.iter().position(|v| v.gm_note() == note)?;
-        self.play(voice, velocity);
+        self.play(voice, velocity, crate::dsp::note_seed(self.seed, note, at));
         Some(Hit { voice: Some(voice as u8), note: None, velocity })
     }
 

@@ -565,9 +565,12 @@ pub struct Engine {
     /// `Armed` at play, `First` at the first tick after any count-in, off
     /// after that tick's first block (whether or not a clip plays).
     snap_lanes: SnapLanes,
-    /// Beats since the song's tick 0, advanced every block (synced LFOs
-    /// follow it; it runs while stopped too).
-    beat: f64,
+    /// The beat clock synced LFOs follow (beats since the song's tick 0;
+    /// it runs while stopped too), as a function of the session sample
+    /// (RFC 0014), not a sum of blocks: the beat at `beat_anchor.0` and the
+    /// tempo since. Play and tempo changes move the anchor.
+    beat_anchor: (u64, f64),
+    beat_tempo: f32,
     master: Smoother,
     master_bus: Vec<f32>,
     master_peak: [f32; 2],
@@ -644,7 +647,8 @@ impl Engine {
             moved_reported: false,
             moved_quiet: 0,
             snap_lanes: SnapLanes::Off,
-            beat: 0.0,
+            beat_anchor: (0, 0.0),
+            beat_tempo: globals[TEMPO].clamp(20.0, 300.0),
             master: Smoother::new(sr, 0.01, volume_to_gain(globals[MASTER_VOLUME])),
             master_bus: vec![0.0; MAX_BLOCK * 2],
             master_peak: [0.0; 2],
@@ -684,9 +688,10 @@ impl Engine {
 
     /// Apply `cmd` at session sample `at` (its exact frame, while
     /// rendering). Commands at the same sample apply in the order they
-    /// were scheduled. One due already applies now, unless earlier ones
-    /// due are still waiting (then after them, at the next cell); one that
-    /// finds the queue full applies now.
+    /// were scheduled. One due already applies now, unless others due are
+    /// still waiting: then it waits with them for the next cell, where the
+    /// overdue ones apply in time order. One that finds the queue full
+    /// applies now.
     #[must_use]
     pub fn schedule(&mut self, at: u64, cmd: Command, emit: &mut impl FnMut(Feedback)) -> Option<Returned> {
         let waiting = self.timed.front().is_some_and(|t| t.at <= self.pos);
@@ -1047,7 +1052,7 @@ impl Engine {
                 let (tick, pos) = self.heard_tick().unzip();
                 let gate = gated.then(|| self.sixteenth() * 0.5);
                 if let Some(Some(s)) = self.slots.get_mut(slot as usize) {
-                    if let Some(h) = s.instrument.note_on(note, velocity, gate) {
+                    if let Some(h) = s.instrument.note_on(note, velocity, gate, self.pos) {
                         emit(Feedback::Trigger { slot, voice: h.voice, note: h.note, velocity: h.velocity, time, step: None });
                     }
                     emit(Feedback::Live { slot, note, velocity, on: true, gate: gated, tick, pos, time });
@@ -1088,7 +1093,8 @@ impl Engine {
                 self.song_pos = self.start_pos;
                 // Synced modulators count from the song's start (the
                 // count-in is before it).
-                self.beat = (self.start_pos as f64 - self.count_in as f64) / PPQ as f64;
+                self.beat_anchor = (self.pos, (self.start_pos as f64 - self.count_in as f64) / PPQ as f64);
+                self.beat_tempo = self.globals[TEMPO].clamp(20.0, 300.0);
                 self.ended = false;
                 self.wrapped_at = None;
                 self.next_tick_at = self.pos as f64;
@@ -1245,11 +1251,22 @@ impl Engine {
         }
     }
 
+    /// The synced LFOs' beat clock at session sample `at` (at or after its
+    /// anchor).
+    fn beat_at(&self, at: u64) -> f64 {
+        let (from, beat) = self.beat_anchor;
+        beat + at.saturating_sub(from) as f64 / self.sr as f64 * self.beat_tempo as f64 / 60.0
+    }
+
     /// Advance the modulators by `n` frames and move every modulated target
     /// to its base plus its routes' sum.
     fn modulate(&mut self, n: usize) {
-        let ctx = ModContext { sr: self.sr, tempo: self.globals[TEMPO].clamp(20.0, 300.0), beat: self.beat };
-        self.beat += n as f64 / self.sr as f64 * ctx.tempo as f64 / 60.0;
+        let tempo = self.globals[TEMPO].clamp(20.0, 300.0);
+        if tempo != self.beat_tempo {
+            self.beat_anchor = (self.pos, self.beat_at(self.pos));
+            self.beat_tempo = tempo;
+        }
+        let ctx = ModContext { sr: self.sr, tempo, beat: self.beat_at(self.pos), session: self.pos };
         // Modulators run whether routed or not, so a free LFO's phase does
         // not depend on when it was first routed.
         for m in self.modulators.iter_mut().flatten() {
@@ -1431,7 +1448,7 @@ impl Engine {
             let first = clip.events.partition_point(|e| e.tick < pos);
             for e in clip.events[first..].iter().take_while(|e| e.tick == pos) {
                 let velocity = e.velocity as f32 / 127.0;
-                if let Some(h) = s.instrument.note_on(e.note, velocity, None) {
+                if let Some(h) = s.instrument.note_on(e.note, velocity, None, self.pos) {
                     emit(Feedback::Trigger {
                         slot: slot as u8,
                         voice: h.voice,
@@ -1735,7 +1752,7 @@ pub(crate) mod tests {
         let mut e = Engine::new(48000);
         let mut fb = |_| {};
         let _ = e.apply(Command::SetChannelActive { ch: 0, active: true }, &mut fb);
-        let instrument = instrument::make(InstrumentType::Tr808, 48000.0);
+        let instrument = instrument::make(InstrumentType::Tr808, 48000.0, "test");
         let _ = e.apply(Command::AddInstrument { slot: 0, instrument }, &mut fb);
         let _ = e.apply(Command::SetRoute { slot: 0, output: 0, channel: Some(0) }, &mut fb);
         e.snap();
@@ -1810,7 +1827,7 @@ pub(crate) mod tests {
         let mut e = Engine::new(48000);
         let mut fb = |_| {};
         let _ = e.apply(Command::SetChannelActive { ch: 0, active: true }, &mut fb);
-        let instrument = instrument::make(InstrumentType::Tb303, 48000.0);
+        let instrument = instrument::make(InstrumentType::Tb303, 48000.0, "test");
         let _ = e.apply(Command::AddInstrument { slot: 0, instrument }, &mut fb);
         let _ = e.apply(Command::SetRoute { slot: 0, output: 0, channel: Some(0) }, &mut fb);
         e.snap();
@@ -1847,7 +1864,7 @@ pub(crate) mod tests {
         let mut e = Engine::new(sr);
         let mut fb = |_| {};
         let _ = e.apply(Command::SetChannelActive { ch: 0, active: true }, &mut fb);
-        let instrument = instrument::make(InstrumentType::Tb303, sr as f32);
+        let instrument = instrument::make(InstrumentType::Tb303, sr as f32, "test");
         let _ = e.apply(Command::AddInstrument { slot: 0, instrument }, &mut fb);
         let _ = e.apply(Command::SetRoute { slot: 0, output: 0, channel: Some(0) }, &mut fb);
         let notes = fours_protocol::parse_notes("D1~ D#1~ C1~ F#1~ A#3~ A#3 A#3 - - - - D#1 - C#1 - G1").unwrap();

@@ -14,6 +14,9 @@ pub struct VoiceParams {
     pub tune: f32,
     pub decay: f32,
     pub tone: f32,
+    /// Noise seed for this hit (RFC 0014: from the instrument, the note,
+    /// and when it started).
+    pub seed: u32,
 }
 
 pub trait DrumVoice: Send {
@@ -89,6 +92,7 @@ impl Kick {
 
 impl DrumVoice for Kick {
     fn trigger(&mut self, velocity: f32, p: VoiceParams) {
+        self.noise.reseed(p.seed);
         self.vel = velocity;
         self.base = 49.0 * semitones_to_ratio(p.tune);
         self.phase = 0.0;
@@ -162,6 +166,7 @@ impl Snare {
 
 impl DrumVoice for Snare {
     fn trigger(&mut self, velocity: f32, p: VoiceParams) {
+        self.noise.reseed(p.seed);
         let r = semitones_to_ratio(p.tune);
         self.vel = velocity;
         self.f1 = 180.0 * r;
@@ -229,6 +234,7 @@ impl Clap {
 
 impl DrumVoice for Clap {
     fn trigger(&mut self, velocity: f32, p: VoiceParams) {
+        self.noise.reseed(p.seed);
         self.vel = velocity;
         self.t = 0.0;
         self.running = true;
@@ -372,6 +378,7 @@ impl Tom {
 
 impl DrumVoice for Tom {
     fn trigger(&mut self, velocity: f32, p: VoiceParams) {
+        self.noise.reseed(p.seed);
         self.vel = velocity;
         self.base = self.base_default * semitones_to_ratio(p.tune);
         self.phase = 0.0;

@@ -446,16 +446,24 @@ of them.
 ### Determinism
 
 Replicas render the same audio only if the engine is a pure function of
-state plus timestamped events. Today it nearly is. The gaps, all in the
-engine crate:
+state plus timestamped events. Before phase 1 it nearly was; the gaps,
+all in the engine crate, and how phase 1 closed them:
 
-| Gap today | Fix |
-|-----------|-----|
-| Commands apply at the start of the next audio block (`RtEngine::process` drains the ring, then renders), so timing depends on each machine's buffer size. | Timestamped commands: carry a target session-sample, and the engine splits a block to apply each at its exact frame. Untimestamped local commands keep today's behavior. |
-| Free LFOs accumulate cycles from engine start (`modulator.rs`, `l.free`), and the synced-LFO `beat` counter accumulates since the engine started too. | Derive both from session time and the transport (LFO phase = f(session time) for free LFOs, f(beat) for synced), so they agree on any replica whenever it joined. |
-| Sample-and-hold LFOs draw from a running xorshift state. | Draw from a hash of `(seed, cycle index)`, so the value for cycle N is the same everywhere. |
-| `dsp::Noise` (poly voices, 808 voices) is seeded once per voice and runs forever, so its sequence depends on everything that voice played before. | Reseed per note from a hash of `(instrument id, voice, note-on session-sample)`: the event's timestamp in session time, never the local device's sample count, which differs between replicas. The voice index is the same everywhere once events are ordered (next row). Noise is noise; making it reproducible costs nothing. |
-| Voice allocation depends on event order. | Events at the same sample are ordered by `(time, user, seq)` on every replica. |
+| Gap | Fix (phase 1) |
+|-----|-----|
+| Commands applied at the start of the next audio block (`RtEngine::process` drained the ring, then rendered), so timing depended on each machine's buffer size. | Timed commands (`Engine::schedule`, `EngineLink::timed`) carry a target session-sample and apply at that exact frame. The engine renders whole 64-frame cells aligned to the session clock and hands them out at any block size, so its internal blocks end only at cell edges, ticks, and timed commands: buffer size never changes the audio. Untimed local commands apply at the next cell. |
+| Free LFOs accumulated cycles from engine start (`modulator.rs`, `l.free`), and the synced-LFO `beat` counter accumulated block by block too. | Both are functions of session time: a free LFO's cycles are `rate × session time`, re-anchored only when its rate changes so the phase stays continuous (a replica that joins after a rate change needs the anchor from the snapshot: phase 2); the beat is the transport's, from play's session sample and the tempo (re-anchored at tempo changes). |
+| Sample-and-hold LFOs drew from a running xorshift state. | The value for cycle N is a hash of (LFO, N), so it is the same everywhere. |
+| `dsp::Noise` (poly voices, 808 voices) was seeded once per voice and ran forever, so its sequence depended on everything that voice played before. | Each note reseeds its voice's noise from a hash of `(instrument id, note, note-on session-sample)`: the note, not the voice index, so voice allocation does not matter; the event's session time, never the local device's sample count. The poly's noise moved from the instrument into each voice. |
+| Events on the same sample applied in arrival order. | Timed commands on one sample apply in the order they were scheduled; a replica schedules them by `(time, user, seq)` (phase 3). Offline renders order notes by `(frame, off before on, slot, note)`. |
+
+Other per-instrument state still carries history and only matches on a
+replica that heard the same notes since the instrument was added: 808
+hat and cowbell oscillator phases, filter memories of voices that went
+quiet, the poly's vibrato LFO and pitch-bend glide, the 303's oscillator
+and filter. None of it changes timing; a late joiner may differ in those
+until its voices next start fresh. Making each restart from a fixed state
+or from session time is a follow-up (docs/backlog.md).
 
 Floating point: the same build on the same CPU architecture renders
 bit-identically, which `4s render` comparisons can check. Across

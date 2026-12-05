@@ -40,7 +40,14 @@ pub trait Instrument: Send {
     /// holds until `note_off` for the same note. Returns what played, or
     /// `None` if the note means nothing to this instrument (a drum machine
     /// maps notes to voices).
-    fn note_on(&mut self, note: u8, velocity: f32, gate_samples: Option<f64>) -> Option<Hit>;
+    /// `at` is the session sample it starts on (RFC 0014): anything random
+    /// in the note (noise) is seeded from it, the note, and the instrument's
+    /// seed, so it sounds the same on any replica whatever played before.
+    fn note_on(&mut self, note: u8, velocity: f32, gate_samples: Option<f64>, at: u64) -> Option<Hit>;
+
+    /// The instrument's seed, from its id (`dsp::id_seed`), set on the
+    /// control side before it is handed to the engine.
+    fn set_seed(&mut self, _seed: u32) {}
 
     /// Release a held note.
     fn note_off(&mut self, _note: u8) {}
@@ -66,13 +73,17 @@ pub trait Instrument: Send {
     }
 }
 
-pub fn make(kind: InstrumentType, sample_rate: f32) -> Box<dyn Instrument> {
-    match kind {
+/// An instrument of `kind` for the instance `id` (its noise is seeded from
+/// the id, so every replica's sounds the same).
+pub fn make(kind: InstrumentType, sample_rate: f32, id: &str) -> Box<dyn Instrument> {
+    let mut i: Box<dyn Instrument> = match kind {
         InstrumentType::Tr808 => Box::new(Tr808::new(sample_rate)),
         InstrumentType::Tb303 => Box::new(Tb303::new(sample_rate)),
         InstrumentType::Sampler => Box::new(Sampler::new(sample_rate)),
         InstrumentType::Poly => Box::new(Poly::new(sample_rate)),
-    }
+    };
+    i.set_seed(crate::dsp::id_seed(id));
+    i
 }
 
 /// Parameters of an instance with id `id`, in index order.

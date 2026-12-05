@@ -84,6 +84,32 @@ check "the take a render leaves does not depend on them either" "same take" pyth
 import json
 a, b = (json.load(open('$TMP/' + n + '.json'))['recorded'] for n in ('b1024', 'b100o37'))
 print('same take' if a == b and a else f'{a} vs {b}')"
+check "a render reports nothing past its end" "all before the end" python3 -c "
+import json, subprocess
+r = json.loads(subprocess.check_output(['$BIN/4s', '--json', 'render', '--bars', '1', '--block-size', '1000', '--out', 'renders/end.wav']))
+late = [t['time'] for t in r['triggers'] if t['time'] >= r['duration']]
+print('all before the end' if r['triggers'] and not late else late)"
 check "block sizes out of range are refused" "block_size must be 1..8192" "$BIN/4s" render --block-size 0
+
+# A note's noise comes from the instrument, the note, and when it starts,
+# not from what played before: a fresh voice of a noisy poly on a channel
+# of its own sounds the same whether or not another note played earlier.
+s instrument add poly --id pad
+s set pad.noise 1
+"$BIN/4s" --json render --bars 2 --tail 1 --to pad --input "0.1:C3:0.4 2.0:E3:0.5" --out renders/two.wav >/dev/null
+"$BIN/4s" --json render --bars 2 --tail 1 --to pad --input "2.0:E3:0.5" --out renders/one.wav >/dev/null
+from_two() { # the same samples from 2 s on, and not before
+  python3 - "$FOURS_DATA_DIR/renders" <<'EOF'
+import struct, sys
+def frames(n):
+    b = open(f"{sys.argv[1]}/{n}.wav", "rb").read()
+    i = b.index(b"data") + 8
+    return struct.unpack(f"<{(len(b) - i) // 4}f", b[i:])
+two, one = frames("two"), frames("one")
+start = 2 * 48000 * 2
+print("same from 2 s" if two[start:] == one[start:] and two[:start] != one[:start] else "differ")
+EOF
+}
+check "a note's noise does not depend on the notes before it" "same from 2 s" from_two
 
 echo "all $pass checks passed"

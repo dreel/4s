@@ -98,7 +98,7 @@ impl RenderSpec {
         }
         for (slot, inst) in self.instruments.iter().enumerate() {
             let slot = slot as u8;
-            let instrument = instrument::make(inst.kind, sample_rate as f32);
+            let instrument = instrument::make(inst.kind, sample_rate as f32, &inst.id);
             let _ = e.apply(Command::AddInstrument { slot, instrument }, &mut fb);
             for (i, v) in inst.params.iter().enumerate() {
                 let target = ParamTarget::Instrument { slot, index: i as u16 };
@@ -255,6 +255,13 @@ pub fn render_graph(spec: &RenderSpec, sample_rate: u32, bars: f64, tail: f64, i
     }
     engine.flush_timed(&mut |f| fb.push(f));
 
+    // The engine renders up to a cell past the end: what happened there
+    // is not in the audio, so it is not reported either.
+    let end = (start + total as u64) as f64 / sample_rate as f64;
+    fb.retain(|f| match f {
+        Feedback::Step { time, .. } | Feedback::Trigger { time, .. } => *time < end,
+        _ => true,
+    });
     let feedback = fb.iter().filter(|f| matches!(f, Feedback::Step { .. } | Feedback::Live { .. })).copied().collect();
     let triggers = fb
         .into_iter()
