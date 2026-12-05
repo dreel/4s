@@ -452,7 +452,7 @@ all in the engine crate, and how phase 1 closed them:
 | Gap | Fix (phase 1) |
 |-----|-----|
 | Commands applied at the start of the next audio block (`RtEngine::process` drained the ring, then rendered), so timing depended on each machine's buffer size. | Timed commands (`Engine::schedule`, `EngineLink::timed`) carry a target session-sample and apply at that exact frame. The engine renders whole 64-frame cells aligned to the session clock and hands them out at any block size, so its internal blocks end only at cell edges, ticks, and timed commands: buffer size never changes the audio. Untimed local commands apply at the next cell. |
-| Free LFOs accumulated cycles from engine start (`modulator.rs`, `l.free`), and the synced-LFO `beat` counter accumulated block by block too. | Both are functions of session time: a free LFO's cycles are `rate × session time`, re-anchored only when its rate changes so the phase stays continuous (a replica that joins after a rate change needs the anchor from the snapshot: phase 2); the beat is the transport's, from play's session sample and the tempo (re-anchored at tempo changes). |
+| Free LFOs accumulated cycles from engine start (`modulator.rs`, `l.free`), and the synced-LFO `beat` counter accumulated block by block too. | Both are functions of session time: a free LFO's cycles are `rate × session time`, re-anchored only when its rate changes so the phase stays continuous (a replica that joins after a rate change needs the anchor from the snapshot: phase 3, once a bridge's session clock maps onto the authority's); the beat is the transport's, from play's session sample and the tempo (re-anchored at tempo changes). |
 | Sample-and-hold LFOs drew from a running xorshift state. | The value for cycle N is a hash of (LFO, N), so it is the same everywhere. |
 | `dsp::Noise` (poly voices, 808 voices) was seeded once per voice and ran forever, so its sequence depended on everything that voice played before. | Each note reseeds its voice's noise from a hash of `(instrument id, note, note-on session-sample)`: the note, not the voice index, so voice allocation does not matter; the event's session time, never the local device's sample count. The poly's noise moved from the instrument into each voice. |
 | Events on the same sample applied in arrival order. | Timed commands on one sample apply in the order they were scheduled; a replica schedules them by `(time, user, seq)` (phase 3). Offline renders order notes by `(frame, off before on, slot, note)`. |
@@ -519,6 +519,60 @@ anyone with the token is a trusted player.
 5. **Samples**: content hashes, blob cache, `blob.get`, hashes from `sample.upload`.
 6. Later: id-block reservation for optimistic structure edits, a listener
    audio stream, and `topology.md` rewritten to describe what was built.
+
+### Phase 2 as built
+
+Where the build differs from the design above, or settles what it left
+open (`crates/daemon/src/core/replica.rs`, `crates/daemon/src/link.rs`):
+
+- **Two join calls.** `replica.join {url}` is what a local client asks of
+  the daemon that becomes the bridge. That daemon then says
+  `session.hello {role: "bridge"}` to the authority and calls
+  `replica.follow {epoch, since}` there, which answers with a snapshot or,
+  when the authority still has them and its epoch (one per authority run)
+  is the same, the ops since `since`, and subscribes the connection to
+  the op stream under the same lock. Reconnects use the same call.
+- **Replicated state** is the undo doc plus the metronome parameters and
+  the transport (`transport:playing`, `transport:locate`). The authority
+  diffs it after every journal entry, against what it last sent, so
+  launches and transport changes travel too; entries that change none of
+  it (notes) send no op. An op carries its journal `seq` and the `prev` op's
+  seq, so a bridge sees a gap. A project load, new, or import is an op
+  with `resync`: bridges follow again for a snapshot.
+- **Events** are `replica_op {op}` and `replica_hash {seq, hash}` (event
+  types are snake case). The authority sends the hash every 2 s while
+  bridges follow, and skips it while its state has moved on without an op.
+  A bridge keeps its hash at each of its last 256 ops, so a hash for an
+  older seq is still checked. The hash leaves out `sample:` keys (see
+  below). A mismatch re-snapshots, at most three times in a row before
+  waiting for the next op.
+- **The snapshot** is the project file, the transport, and the peers. Held
+  notes and the free-LFO and beat-clock anchors wait for phase 3: they are
+  positions on the authority's session clock, which a bridge cannot map to
+  its own before clock sync.
+- **Edits from a bridge** go up as `replica.submit {op, client, user,
+  seat, request}`. The authority runs the request as a client of its own
+  (`bridge:<connection>/<client>`), seated by the seat it asked for or its
+  user, journals it under that user, and answers with the seq of the op
+  it made; the bridge answers its client once it has applied that op. A
+  bridge always names the user: its client's, or its host's. Op ids are
+  deduplicated (the last 1024 answers are kept), so the link resends
+  unanswered requests after a reconnect. When the client disconnects, the
+  bridge sends `close` and the authority ends its undo group and seat.
+- **What a bridge keeps local**: reads of the replicated state (except
+  `history.get` and `seat.list`, which are the authority's), notes and
+  triggers (performance is phase 3), its MIDI ports, controller mode, and
+  `project.save` (a copy of the jam). It refuses `project.load`,
+  `transport.record`, MIDI input that would edit (mapped knobs, a Block's
+  pads), and a sampler load from an upload. The rest goes to the
+  authority.
+- **RTT**: the link pings every 2 s (`replica.ping`) and reports its last
+  round trip; `session.peers` lists each bridge, its user, where its
+  clients sit, and that RTT. On a bridge it asks the authority.
+- **Testing**: `4sd --sim-network delay,jitter,loss` (and `4s daemon start
+  --sim-network`) delays each message on the link and drops the
+  connection on a lost one. `scripts/e2e-jam.sh` runs an authority and two
+  bridges.
 
 ## Impact on the principles
 

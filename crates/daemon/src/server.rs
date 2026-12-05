@@ -2,6 +2,7 @@
 //! into the typed `Request` enum from `fours-protocol` and dispatched to the
 //! core. Events are pushed as `event` notifications to subscribed connections.
 
+use crate::core::replica::Route;
 use crate::core::{RpcError, Shared, error_json};
 use crate::link::Jam;
 use fours_engine::{offline, params};
@@ -73,6 +74,10 @@ struct Conn {
     user: Option<String>,
     authed: bool,
     subscription: Option<JoinHandle<()>>,
+    /// The seat it asked for at hello.
+    seat: Option<String>,
+    /// On a bridge: it sent requests to the authority (which seated it there).
+    forwarded: bool,
 }
 
 async fn handle_connection(
@@ -108,6 +113,8 @@ async fn handle_connection(
         user: None,
         authed: token.is_none(),
         subscription: None,
+        seat: None,
+        forwarded: false,
     };
     while let Some(msg) = source.next().await {
         match msg {
@@ -145,6 +152,10 @@ async fn handle_connection(
         }
         for b in c.bridged_clients(&format!("bridge:{}/", conn.id)) {
             c.bridged_gone(&b);
+        }
+        if conn.forwarded {
+            let user = conn.user.clone().unwrap_or_else(|| c.host_user().to_string());
+            daemon.jam.client_gone(&client, &conn.name, &user);
         }
     }
     drop(tx);
@@ -194,6 +205,9 @@ async fn handle_text(
 
     let result = match req {
         Request::Hello(p) => hello(core, conn, token, p),
+        r if !conn.local && matches!(r.kind(), Method::ReplicaJoin | Method::ReplicaLeave | Method::ReplicaResync) => {
+            Err(RpcError::failed("only a client on this machine can change its place in a jam"))
+        }
         Request::EventsSubscribe(p) => Ok(subscribe(core, conn, tx, p)),
         Request::EventsUnsubscribe(_) => {
             if let Some(h) = conn.subscription.take() {
@@ -214,6 +228,15 @@ async fn handle_text(
             Ok(json!({}))
         }
         Request::ReplicaStatus(_) => Ok(serde_json::to_value(daemon.jam.status(core)).unwrap()),
+        Request::ReplicaJoin(p) => {
+            if !conn.local {
+                Err(RpcError::failed("only a client on this machine can make it join a jam"))
+            } else {
+                daemon.jam.join(core, p.url, p.token, p.force.unwrap_or(false)).map(|i| serde_json::to_value(i).unwrap())
+            }
+        }
+        Request::ReplicaLeave(_) => daemon.jam.leave(core).map(|i| serde_json::to_value(i).unwrap()),
+        Request::ReplicaResync(_) => daemon.jam.resync(core).map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaFollow(p) => follow(core, daemon, conn, tx, p),
         Request::ReplicaSubmit(p) => {
             let client = format!("bridge:{}/{}", conn.id, p.client);
@@ -229,15 +252,32 @@ async fn handle_text(
             daemon.jam.peer_rtt(conn.id, p.rtt_ms);
             Ok(json!({}))
         }
+        Request::SessionPeers(_) if daemon.jam.bridged() => {
+            daemon.jam.call(json!({ "method": "session.peers", "params": {} })).await
+        }
         Request::SessionPeers(_) => {
             let c = core.lock().unwrap();
             Ok(serde_json::to_value(PeersResult { authority: Some(daemon.info.url.clone()), peers: daemon.jam.peers(&c) }).unwrap())
         }
         other => {
-            let mut c = core.lock().unwrap();
             // Holder key: the connection id alone, which a renaming
             // `session.hello` cannot change.
-            c.handle(other, &conn.name, &format!("conn:{}", conn.id), conn.user.as_deref())
+            let client = format!("conn:{}", conn.id);
+            let route = {
+                let c = core.lock().unwrap();
+                if c.role() == Role::Bridge { c.bridge_route(&other, &client) } else { Route::Local }
+            };
+            match route {
+                Route::Local => core.lock().unwrap().handle(other, &conn.name, &client, conn.user.as_deref()),
+                Route::Refuse(why) => Err(RpcError::failed(why)),
+                Route::Forward => {
+                    // Named, so the authority never takes it for its own host's.
+                    let user = conn.user.clone().unwrap_or_else(|| core.lock().unwrap().host_user().to_string());
+                    conn.forwarded = true;
+                    let request = serde_json::to_value(&other).unwrap();
+                    daemon.jam.forward(request, &client, &conn.name, &user, conn.seat.clone()).await
+                }
+            }
         }
     };
     (reply(result), shutdown)
@@ -260,6 +300,7 @@ fn hello(core: &Shared, conn: &mut Conn, token: Option<&str>, p: HelloParams) ->
         conn.name = p.client_name.trim().to_string();
     }
     conn.user = p.user.clone().map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+    conn.seat = p.seat.clone();
     let client_id = format!("{}#{}", conn.name, conn.id);
     let mut c = core.lock().unwrap();
     let role = c.role();

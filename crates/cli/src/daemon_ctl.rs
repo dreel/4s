@@ -30,6 +30,15 @@ pub struct StartArgs {
     /// it started), restart it and carry the session over.
     #[arg(long)]
     pub restart_if_stale: bool,
+    /// Join the jam of the authority at this URL as a bridge (RFC 0014);
+    /// its project replaces this daemon's. The authority's token, if it
+    /// needs one, comes from FOURS_JOIN_TOKEN.
+    #[arg(long)]
+    pub join: Option<String>,
+    /// Testing: a slow, lossy link to the authority, `delay,jitter,loss`
+    /// (ms, ms, fraction; e.g. `40,10,0.02`).
+    #[arg(long)]
+    pub sim_network: Option<String>,
 }
 
 pub fn default_data_dir() -> PathBuf {
@@ -117,6 +126,12 @@ pub fn start(data_dir: &Path, args: &StartArgs, token: Option<&str>) -> Result<(
     }
     if args.no_midi {
         cmd.arg("--no-midi");
+    }
+    if let Some(url) = &args.join {
+        cmd.arg("--join").arg(url);
+    }
+    if let Some(sim) = &args.sim_network {
+        cmd.arg("--sim-network").arg(sim);
     }
     if let Some(p) = &args.project {
         // Resolve relative to our working directory, not the daemon's.

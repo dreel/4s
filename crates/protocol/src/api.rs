@@ -138,6 +138,19 @@ pub struct HelloResult {
 
 // ---- jamming (RFC 0014) ---------------------------------------------------
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaJoinParams {
+    /// The authority's WebSocket URL, e.g. `ws://studio.local:4440`.
+    pub url: String,
+    /// The authority's `--token`, if it has one.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// Join even though this daemon's project has unsaved changes (the
+    /// authority's project replaces it).
+    #[serde(default)]
+    pub force: Option<bool>,
+}
+
 /// This daemon's place in a jam.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 pub struct ReplicaInfo {
@@ -1772,6 +1785,15 @@ api! {
     /// Where this daemon is in a jam (RFC 0014): authority or bridge, the
     /// seq and hash of its replicated state, and its link.
     ReplicaStatus = "replica.status" (Empty) -> ReplicaInfo;
+    /// Join another daemon's jam as a bridge: its project replaces this
+    /// one, and this daemon's clients' edits go there. Local clients only;
+    /// refused with unsaved changes unless `force`.
+    ReplicaJoin = "replica.join" (ReplicaJoinParams) -> ReplicaInfo;
+    /// Leave the jam: a bridge becomes its own authority again, keeping
+    /// the state it has.
+    ReplicaLeave = "replica.leave" (Empty) -> ReplicaInfo;
+    /// Take a fresh snapshot from the authority.
+    ReplicaResync = "replica.resync" (Empty) -> ReplicaInfo;
     /// Bridge to authority: catch up (a snapshot or the ops since a seq)
     /// and receive `replica_op` and `replica_hash` events from now on.
     ReplicaFollow = "replica.follow" (ReplicaFollowParams) -> ReplicaFollowResult;
@@ -1813,7 +1835,7 @@ impl Method {
             | EngineStatus | DaemonInfo | DaemonShutdown
             // The jam's own: not project state. A request a bridge submits
             // is journaled when it runs.
-            | ReplicaStatus | ReplicaFollow | ReplicaSubmit
+            | ReplicaStatus | ReplicaJoin | ReplicaLeave | ReplicaResync | ReplicaFollow | ReplicaSubmit
             | ReplicaPing | SessionPeers | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop => true,
             ParamSet | TransportPlay | TransportStop | TransportRecord | TransportLocate | ClipNew
             | ClipDuplicate | ClipRename | ClipDelete | ClipSelect | ClipLaunch | SongPlace | SongRemove
@@ -1867,6 +1889,9 @@ impl Method {
                 // stored file is).
                 | SampleUpload
                 | ReplicaStatus
+                | ReplicaJoin
+                | ReplicaLeave
+                | ReplicaResync
                 | ReplicaFollow
                 | ReplicaSubmit
                 | ReplicaPing

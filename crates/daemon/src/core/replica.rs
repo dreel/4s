@@ -1,15 +1,18 @@
-//! Jamming, phase 2 (RFC 0014): the authority's side.
+//! Jamming, phase 2 (RFC 0014): an authority and its bridges.
 //!
-//! Every daemon is the authority of its own project. Bridges follow it
-//! (`replica.follow`): it sends each journal entry to them as a
-//! `replica_op`, the keys it changed in the replicated state
-//! (`replica_doc`: the undo doc, the metronome, and the transport), for
-//! them to set by key (as undo does) without running the request. A
-//! bridge's own clients' edits come as `replica.submit`, run here as
-//! clients of their own and journaled under their users.
+//! Every daemon is the authority of its own project until it joins
+//! another (`replica.join`); then it is a bridge. The authority sends each
+//! journal entry to its bridges as a `replica_op`: the keys it changed in
+//! the replicated state (`replica_doc`: the undo doc, the metronome, and
+//! the transport). Bridges set those keys (as undo does); they never run
+//! the request. A bridge's own clients' edits go to the authority
+//! (`replica.submit`, see `replica.rs` in the daemon) and come back as
+//! ops: correct, but as slow as the round trip (no optimism yet).
 //!
 //! Every 2 s the authority sends the hash of the replicated state at its
-//! last op (`replica_hash`), for bridges to check theirs against.
+//! last op (`replica_hash`). Bridges keep the hashes they had at their
+//! recent ops, so the check works however busy the jam is; a mismatch, or a
+//! gap in the ops, makes the bridge follow again for a snapshot.
 
 use super::*;
 use std::collections::VecDeque;
@@ -18,6 +21,11 @@ use std::collections::VecDeque;
 const OPS_KEPT: usize = 4096;
 /// Answers to bridge requests kept, so a request sent again runs once.
 const DONE_KEPT: usize = 1024;
+/// Hashes a bridge keeps of its recent ops, to check the authority's.
+const HASHES_KEPT: usize = 256;
+/// Snapshots in a row that still disagree before a bridge stops taking
+/// more until the next op.
+const MISMATCHES_TRIED: u32 = 3;
 
 pub(crate) struct Replica {
     pub role: Role,
@@ -34,6 +42,13 @@ pub(crate) struct Replica {
     current_op: Option<String>,
     done: HashMap<String, ReplicaSubmitResult>,
     done_order: VecDeque<String>,
+    /// A bridge: the epoch it follows, and its hash at each recent op.
+    followed: Option<String>,
+    hashes: VecDeque<(u64, String)>,
+    checked: Option<(u64, bool)>,
+    resyncs: u32,
+    snapshots: u32,
+    mismatches: u32,
 }
 
 impl Replica {
@@ -48,6 +63,12 @@ impl Replica {
             current_op: None,
             done: HashMap::new(),
             done_order: VecDeque::new(),
+            followed: None,
+            hashes: VecDeque::new(),
+            checked: None,
+            resyncs: 0,
+            snapshots: 0,
+            mismatches: 0,
         }
     }
 }
@@ -65,6 +86,16 @@ fn hash_of(doc: &Doc) -> String {
     journal::digest(&d)
 }
 
+/// Where a bridge handles a request from one of its clients.
+pub enum Route {
+    /// Here: reads of the replicated state, this machine's MIDI and
+    /// performance, saving a copy.
+    Local,
+    /// At the authority (`replica.submit`).
+    Forward,
+    Refuse(String),
+}
+
 /// Methods a bridge's client cannot have the authority run for it: the
 /// connection's own, and the jam's.
 pub fn connection_level(m: Method) -> bool {
@@ -79,6 +110,9 @@ pub fn connection_level(m: Method) -> bool {
             | DaemonInfo
             | DaemonShutdown
             | ReplicaStatus
+            | ReplicaJoin
+            | ReplicaLeave
+            | ReplicaResync
             | ReplicaFollow
             | ReplicaSubmit
             | ReplicaPing
@@ -89,6 +123,10 @@ pub fn connection_level(m: Method) -> bool {
 impl Core {
     pub fn role(&self) -> Role {
         self.replica.role
+    }
+
+    pub fn host_user(&self) -> &str {
+        &self.host_user
     }
 
     /// The state bridges replicate: the undo doc, plus the metronome and
@@ -115,13 +153,18 @@ impl Core {
             connected: r.role == Role::Authority,
             seq: if r.role == Role::Authority && !r.replicating { self.journal.seq() } else { r.seq },
             hash: hash_of(&self.replica_doc()),
-            checked: None,
-            agree: None,
+            checked: r.checked.map(|c| c.0),
+            agree: r.checked.map(|c| c.1),
             pending: 0,
-            resyncs: 0,
+            resyncs: r.resyncs,
             peers: 0,
             error: None,
         }
+    }
+
+    /// The last op's seq: what a bridge waits for before answering.
+    pub fn replica_seq(&self) -> u64 {
+        self.replica.seq
     }
 
     // ---- the authority -----------------------------------------------------
@@ -290,5 +333,274 @@ impl Core {
             .filter_map(|k| self.clients.get(k))
             .map(|c| format!("{}@{}", c.user.as_deref().unwrap_or("?"), c.seat.as_deref().unwrap_or("-")))
             .collect()
+    }
+
+    // ---- a bridge ----------------------------------------------------------
+
+    /// Join a jam: this daemon becomes a bridge (its project is replaced
+    /// by the authority's snapshot when the link is up).
+    pub fn replica_become_bridge(&mut self, force: bool) -> Result<(), RpcError> {
+        if self.replica.role == Role::Bridge {
+            return Err(RpcError::failed("already in a jam: `4s jam leave` first"));
+        }
+        if self.project.dirty && !force {
+            return Err(RpcError::failed(
+                "this project has unsaved changes, and joining replaces it: save it, or join with --force",
+            ));
+        }
+        if self.take.is_some() {
+            return Err(RpcError::failed("a take is recording: stop it first"));
+        }
+        let r = &mut self.replica;
+        r.role = Role::Bridge;
+        r.replicating = false;
+        r.followed = None;
+        r.hashes.clear();
+        r.checked = None;
+        r.resyncs = 0;
+        r.snapshots = 0;
+        r.mismatches = 0;
+        r.ops.clear();
+        Ok(())
+    }
+
+    /// Leave a jam: back to the authority of the state it has, in a run of
+    /// its own.
+    pub fn replica_become_authority(&mut self) {
+        let r = &mut self.replica;
+        r.role = Role::Authority;
+        r.epoch = new_epoch();
+        r.replicating = false;
+        r.followed = None;
+        r.hashes.clear();
+        r.checked = None;
+        r.ops.clear();
+        r.done.clear();
+        r.done_order.clear();
+    }
+
+    /// Where a bridge handles one of its client's requests.
+    pub fn bridge_route(&self, req: &Request, client: &str) -> Route {
+        use Method::*;
+        match req {
+            Request::MidiInput(p) => {
+                return match self.input_effect(p, client) {
+                    InputEffect::Edits => Route::Refuse(
+                        "this daemon is a bridge: MIDI that edits (mapped knobs, a Block's pads) does not reach \
+                         the authority yet; use the CLI or the app"
+                            .into(),
+                    ),
+                    _ => Route::Local,
+                };
+            }
+            // An upload is a file here; the authority loads paths of its own.
+            Request::SamplerLoad(p) if p.upload.is_some() => {
+                return Route::Refuse("this daemon is a bridge: samples do not travel to the authority yet".into());
+            }
+            _ => {}
+        }
+        match req.kind() {
+            // History is the authority's, and so are the seats people sit in.
+            HistoryGet | SeatList => Route::Forward,
+            m if m.read_only() => Route::Local,
+            // Performance (phase 3), this machine's MIDI, and a copy saved here.
+            VoiceTrigger | VoiceNoteOn | VoiceNoteOff | MidiConnect | MidiDisconnect | MidiRename | MidiSetSeat
+            | ControllerSetMode | ProjectSave => Route::Local,
+            ProjectLoad => Route::Refuse(
+                "this daemon is a bridge: it plays the authority's project (load it there, or `4s jam leave` first)".into(),
+            ),
+            TransportRecord => Route::Refuse("this daemon is a bridge: record on the authority for now".into()),
+            _ => Route::Forward,
+        }
+    }
+
+    /// Where the link resumes: the epoch and last op, if it followed.
+    pub fn replica_resume(&self) -> ReplicaFollowParams {
+        let r = &self.replica;
+        ReplicaFollowParams { epoch: r.followed.clone(), since: r.followed.as_ref().map(|_| r.seq) }
+    }
+
+    /// Forget where the link was, so it follows for a snapshot.
+    pub fn replica_forget(&mut self) {
+        self.replica.followed = None;
+    }
+
+    /// Apply what `replica.follow` answered. False: the ops do not follow on
+    /// (follow again for a snapshot).
+    pub fn replica_caught_up(&mut self, r: ReplicaFollowResult, origin: &str) -> bool {
+        if self.replica.role != Role::Bridge {
+            return true;
+        }
+        match r.snapshot {
+            Some(snap) => {
+                self.replica_load(snap, r.seq, &r.hash, origin);
+                self.replica.followed = Some(r.epoch);
+                true
+            }
+            None => {
+                if self.replica.followed.as_deref() != Some(r.epoch.as_str()) {
+                    return false;
+                }
+                r.ops.iter().all(|op| self.replica_apply(op, origin))
+            }
+        }
+    }
+
+    fn replica_load(&mut self, snap: ReplicaSnapshot, seq: u64, hash: &str, origin: &str) {
+        match self.apply_project_file(&snap.project, origin) {
+            Ok(warnings) => {
+                for w in warnings {
+                    tracing::warn!("jam snapshot: {w}");
+                }
+            }
+            Err(e) => tracing::error!("jam snapshot did not apply: {}", e.message),
+        }
+        if snap.locate != 0 {
+            self.send(Command::Locate { tick: snap.locate });
+            self.locate = snap.locate;
+            self.emit(origin, Event::Located { tick: snap.locate });
+        }
+        match (snap.playing, self.playing) {
+            (true, false) => {
+                self.play(origin);
+            }
+            (false, true) => {
+                self.stop(origin);
+            }
+            _ => {}
+        }
+        for u in self.history.clear() {
+            self.emit_history(&u, origin);
+        }
+        self.start_segment();
+        self.project = ProjectInfo { path: None, dirty: false };
+        let info = self.project.clone();
+        self.emit(origin, Event::Project { info });
+        let r = &mut self.replica;
+        r.seq = seq;
+        r.hashes.clear();
+        if r.snapshots > 0 {
+            r.resyncs += 1;
+        }
+        r.snapshots += 1;
+        let mine = hash_of(&self.replica_doc());
+        if mine != hash {
+            tracing::warn!("jam snapshot at {seq}: hash {mine}, the authority's {hash}");
+        }
+        self.replica.hashes.push_back((seq, mine));
+        let context = self.journal_context("");
+        let entry_seq = self.journal.next_seq();
+        self.journal_push(
+            JournalEntry {
+                seq: entry_seq,
+                time: unix_time(),
+                user: self.host_user.clone(),
+                origin: origin.to_string(),
+                method: "replica.snapshot".into(),
+                params: json!({ "seq": seq }),
+                context,
+                changes: Vec::new(),
+                reverts: None,
+                error: None,
+            },
+            origin,
+        );
+    }
+
+    /// Apply one op from the authority by key. False: it does not follow
+    /// on from the last (a gap, or the authority replaced its project).
+    pub fn replica_apply(&mut self, op: &ReplicaOp, origin: &str) -> bool {
+        if self.replica.role != Role::Bridge {
+            return true;
+        }
+        if op.seq <= self.replica.seq {
+            return true;
+        }
+        if op.prev != self.replica.seq || op.resync {
+            return false;
+        }
+        let before = self.doc();
+        let (mut playing, mut locate) = (None, None);
+        let mut sets = Vec::new();
+        for c in &op.changes {
+            match c.key.as_str() {
+                "transport:playing" => playing = c.after.as_bool(),
+                "transport:locate" => locate = Some(c.after.as_u64().unwrap_or(0) as u32),
+                _ => sets.push((c.key.clone(), c.after.clone())),
+            }
+        }
+        match self.apply_sets(&sets, origin) {
+            Ok(skipped) if !skipped.is_empty() => tracing::warn!("jam op {}: could not set {}", op.seq, skipped.join(", ")),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("jam op {}: {}", op.seq, e.message),
+        }
+        if let Some(t) = locate {
+            self.send(Command::Locate { tick: t });
+            self.locate = t;
+            self.emit(origin, Event::Located { tick: t });
+        }
+        match playing {
+            Some(true) => {
+                self.play(origin);
+            }
+            Some(false) if self.playing => {
+                self.stop(origin);
+            }
+            _ => {}
+        }
+        let changes = journal::diff(&before, &self.doc());
+        if !changes.is_empty() {
+            self.mark_dirty(origin);
+        }
+        let context = self.journal_context("");
+        let seq = self.journal.next_seq();
+        self.journal_push(
+            JournalEntry {
+                seq,
+                time: unix_time(),
+                user: op.user.clone(),
+                origin: op.origin.clone(),
+                method: op.method.clone(),
+                params: json!({ "replica": op.seq }),
+                context,
+                changes,
+                reverts: None,
+                error: None,
+            },
+            origin,
+        );
+        let r = &mut self.replica;
+        r.seq = op.seq;
+        r.mismatches = 0;
+        if r.hashes.len() == HASHES_KEPT {
+            r.hashes.pop_front();
+        }
+        let mine = hash_of(&self.replica_doc());
+        self.replica.hashes.push_back((op.seq, mine));
+        true
+    }
+
+    /// The authority's hash at a seq. True: follow again for a snapshot
+    /// (this bridge had another state there).
+    pub fn replica_check(&mut self, seq: u64, hash: &str) -> bool {
+        let r = &mut self.replica;
+        if r.role != Role::Bridge {
+            return false;
+        }
+        let Some((_, mine)) = r.hashes.iter().find(|(s, _)| *s == seq) else { return false };
+        let agree = mine == hash;
+        r.checked = Some((seq, agree));
+        if agree {
+            return false;
+        }
+        tracing::warn!("jam: at {seq} this bridge has hash {mine}, the authority {hash}");
+        r.mismatches += 1;
+        if r.mismatches > MISMATCHES_TRIED {
+            if r.mismatches == MISMATCHES_TRIED + 1 {
+                tracing::error!("jam: still different after {MISMATCHES_TRIED} snapshots; waiting for the next op");
+            }
+            return false;
+        }
+        true
     }
 }

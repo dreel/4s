@@ -61,6 +61,17 @@ struct Args {
     /// recently used are dropped (and decoded again when needed) past it.
     #[arg(long, env = "FOURS_SAMPLE_CACHE_MB", default_value_t = core::DEFAULT_SAMPLE_CACHE_MB)]
     sample_cache_mb: usize,
+    /// Join the jam of the authority at this URL as a bridge (RFC 0014),
+    /// e.g. ws://studio.local:4440. Its project replaces this one.
+    #[arg(long)]
+    join: Option<String>,
+    /// The authority's token, for --join.
+    #[arg(long, env = "FOURS_JOIN_TOKEN")]
+    join_token: Option<String>,
+    /// Testing: a slow, lossy network on the link to the authority:
+    /// `delay,jitter,loss` in ms, ms, and a fraction (e.g. `40,10,0.02`).
+    #[arg(long, value_parser = link::SimNet::parse)]
+    sim_network: Option<link::SimNet>,
 }
 
 /// The person running the daemon: their host seat is matched by this name
@@ -291,7 +302,11 @@ fn run(args: Args) -> Result<()> {
         println!("4sd listening on {} (pid {pid})", info.url);
         std::io::stdout().flush()?;
         tracing::info!("listening on {} (pid {pid})", info.url);
-        let jam = link::Jam::new();
+        let jam = link::Jam::new(args.sim_network);
+        if let Some(url) = &args.join {
+            // A daemon started to join has nothing of its own to keep.
+            jam.join(&core, url.clone(), args.join_token.clone(), true).map_err(|e| anyhow::anyhow!(e.message))?;
+        }
         tokio::select! {
             _ = server::serve(core, listener, args.token.clone(), Arc::new(info.clone()), shutdown.clone(), jam) => {}
             _ = shutdown.notified() => tracing::info!("shutting down"),

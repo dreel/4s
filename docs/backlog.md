@@ -122,6 +122,33 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   their end (`offline.rs`), but not the `Live` feedback of an input note
   clamped to the render's end, so a take can hold a note that starts at
   the very end.
+- (2026-12-05, RFC 0014 phase 2) jam samples: the snapshot and ops carry
+  the authority's sample paths; a bridge loads a pad only if the file is
+  at that path on its machine and skips it otherwise (warned in its log).
+  `sample:` keys are left out of the jam's hash so a bridge without the
+  files still agrees (`core/replica.rs`, `hash_of`). Phase 5's blobs
+  remove both. A sampler load from an upload is refused on a bridge.
+- (2026-12-05, RFC 0014 phase 2) jam snapshot: no held notes (phase 3
+  plays performance), and no LFO or beat-clock anchors (above).
+- (2026-12-05, RFC 0014 phase 2) jam MIDI: on a bridge, MIDI input that
+  edits (mapped knobs, a Block's pads) is refused (`Core::bridge_route`):
+  it is resolved against the bridge's seats, which are not the
+  authority's. Phase 4's local seat resolution forwards it.
+- (2026-12-05, RFC 0014 phase 2) jam seats: a bridge's clients sit on the
+  authority (`seat.list` is forwarded), but `state.get` on a bridge shows
+  the bridge's own seats, and seat focus and knob pages are not
+  replicated. Its clients do not receive `history` events for their user
+  (undo labels in the app go stale; `history.get` is forwarded). An undo
+  group open on a bridge's client ends when the link reconnects (its
+  client on the authority belonged to the old connection).
+- (2026-12-05, RFC 0014 phase 2) jam transport: play and stop travel as
+  state (`transport:playing`), not at a time, so bridges start late by the
+  link's latency and a play while playing (a restart) does not reach them.
+  Phase 3's scheduled transport.
+- (2026-12-05, RFC 0014 phase 2) jam link: a refused hello (bad token,
+  another protocol version) is retried every 5 s like a network error;
+  stop and report it in `4s jam` instead. No `wss://` yet (the RFC wants
+  TLS for a non-local authority), and no `peers.changed` event.
 - (2026-12-05, RFC 0014 phase 2) jam cost: while bridges follow, the
   authority builds the whole replicated doc after every journal entry to
   diff it (`Core::replica_entry`), and a bridge hashes it after every op.

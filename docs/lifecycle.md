@@ -27,7 +27,7 @@ Rules that hold in every mode:
 ## CLI
 
 ```
-4s daemon start [--listen ADDR] [--no-audio] [--no-midi] [--project P]
+4s daemon start [--listen ADDR] [--no-audio] [--no-midi] [--project P] [--join URL]
 4s daemon status        # pid, URL, version, uptime, audio; exit code 3 if not running
 4s daemon stop [--force]
 4s daemon restart [...start flags]
@@ -38,6 +38,12 @@ The daemon journals every state-changing request (RFC 0006) to JSONL files
 in `<data_dir>/journal/`: up to 20 files of 50 MB, oldest deleted first.
 `4sd --no-journal-file` (or `FOURSD_ARGS` for the app) keeps the journal in
 memory only.
+
+`--join URL` starts the daemon as a bridge in the jam of the authority at
+that URL (RFC 0014; the same as `4s jam join URL` once it runs, without the
+unsaved-changes check, since a new daemon has nothing to lose). The
+authority's token comes from `FOURS_JOIN_TOKEN`. `--sim-network
+delay,jitter,loss` slows and drops the bridge's link, for tests.
 
 `start` launches `4sd` in its own process group (closing the terminal or
 Ctrl-C does not affect it), waits until it is ready, and returns. It is a

@@ -7,7 +7,11 @@ how daemons, clients, and controllers are arranged.
 > **Accepted redesign:** [RFC 0014](rfcs/0014-remote-jamming.md) replaces
 > the audio-less bridge below with replicas that render audio locally and
 > an authority that orders edits. This doc describes what is built today
-> and is rewritten as that RFC lands.
+> and is rewritten as that RFC lands. Built so far (phase 2): every daemon
+> is an authority; `4s jam join <url>` makes one a bridge that replicates
+> the authority's state and forwards its clients' edits there
+> ([RFC 0014, phase 2 as built](rfcs/0014-remote-jamming.md#phase-2-as-built)).
+> Bridges render their own audio; time-aligned playback is phase 3.
 
 ## One binary, two roles
 

@@ -85,6 +85,7 @@ import type { RenderResult } from "./RenderResult";
 import type { ReplicaFollowParams } from "./ReplicaFollowParams";
 import type { ReplicaFollowResult } from "./ReplicaFollowResult";
 import type { ReplicaInfo } from "./ReplicaInfo";
+import type { ReplicaJoinParams } from "./ReplicaJoinParams";
 import type { ReplicaPingParams } from "./ReplicaPingParams";
 import type { ReplicaSubmitParams } from "./ReplicaSubmitParams";
 import type { ReplicaSubmitResult } from "./ReplicaSubmitResult";
@@ -249,6 +250,9 @@ export interface Methods {
   "daemon.info": { params: Empty; result: DaemonInfo };
   "daemon.shutdown": { params: Empty; result: Empty };
   "replica.status": { params: Empty; result: ReplicaInfo };
+  "replica.join": { params: ReplicaJoinParams; result: ReplicaInfo };
+  "replica.leave": { params: Empty; result: ReplicaInfo };
+  "replica.resync": { params: Empty; result: ReplicaInfo };
   "replica.follow": { params: ReplicaFollowParams; result: ReplicaFollowResult };
   "replica.submit": { params: ReplicaSubmitParams; result: ReplicaSubmitResult };
   "replica.ping": { params: ReplicaPingParams; result: Empty };
@@ -371,6 +375,9 @@ export const METHODS: MethodName[] = [
   "daemon.info",
   "daemon.shutdown",
   "replica.status",
+  "replica.join",
+  "replica.leave",
+  "replica.resync",
   "replica.follow",
   "replica.submit",
   "replica.ping",
