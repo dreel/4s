@@ -154,7 +154,18 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   known today: the transport stops only on request), so checks would pause
   until the next edit. If the daemon ever changes it on its own (a song
   end that stops), emit an op for it.
-- (2026-12-05, RFC 0014 phase 2) jam cost: while bridges follow, the
+- (2026-12-05, part 1 review) jam: once anything has followed or
+  submitted, an authority keeps replicating for the rest of its run, with
+  no bridges left too; stop when the last peer goes (the next follow takes
+  a snapshot). `replica.status`'s hash is of the state now while its seq
+  is the last op's; use the sent state's hash while replicating. The
+  runtime file of a pre-RFC daemon (role `engine`) is read by a text
+  replace (`daemon_ctl::read_runtime`); a serde alias would be sturdier,
+  but ts-rs warns on it. `replica.submit` trusts the user a connection
+  names, as `session.hello` does: say so in rpc.md before remote bridges
+  rely on it. `4s peers` with a connected bridge is checked only in
+  `e2e-jam.sh`.
+- (2026-12-05, RFC 0014 phase 2) jam cost: once replicating, the
   authority builds the whole replicated doc after every journal entry to
   diff it (`Core::replica_entry`), and a bridge hashes it after every op.
   Fine for projects this size; diff only the keys a request touched if it

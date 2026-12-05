@@ -768,6 +768,7 @@ pub struct ProjectInfo {
 pub enum Role {
     /// Owns the project: its edits are the jam's (RFC 0014). Every daemon
     /// is the authority of its own project until it joins another.
+    /// (Called `engine` before RFC 0014; see `daemon_ctl::read_runtime`.)
     Authority,
     /// Follows another daemon's project (`replica.join`): it plays the
     /// authority's state and sends its own clients' edits there.

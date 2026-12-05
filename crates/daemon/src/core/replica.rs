@@ -268,6 +268,9 @@ impl Core {
     /// client (`client`: `bridge:<conn>/<its conn>`) and user, seated as
     /// it asked (or by its user). Its ops carry the op id.
     pub fn replica_submit(&mut self, p: ReplicaSubmitParams, client: &str, origin: &str) -> ReplicaSubmitResult {
+        // Only a request that ran is kept by its op id: one refused before
+        // can be fixed and sent again with the same id.
+        let mut ran = false;
         let result = (|| {
             if self.replica.role != Role::Authority {
                 return Err(RpcError::failed("this daemon is a bridge, not an authority"));
@@ -277,6 +280,7 @@ impl Core {
                 return Err(RpcError::invalid("a bridged request names its user"));
             }
             if p.close {
+                ran = true;
                 self.bridged_gone(client);
                 return Ok(json!({}));
             }
@@ -289,6 +293,7 @@ impl Core {
             self.replica_start();
             self.bridged_hello(client, origin, user, p.seat.clone());
             self.replica.current_op = Some(p.op.clone());
+            ran = true;
             let r = self.handle(req, origin, client, Some(user));
             self.replica.current_op = None;
             r
@@ -298,6 +303,9 @@ impl Core {
             Err(e) => (None, Some(ReplicaError { code: e.code, message: e.message })),
         };
         let done = ReplicaSubmitResult { seq: self.replica.seq, result, error };
+        if !ran {
+            return done;
+        }
         if self.replica.done_order.len() == DONE_KEPT
             && let Some(old) = self.replica.done_order.pop_front()
         {

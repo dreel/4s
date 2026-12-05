@@ -201,7 +201,9 @@ pub struct ReplicaFollowResult {
     pub epoch: String,
     /// The seq of the last op the snapshot or `ops` include.
     pub seq: u64,
-    /// The replicated state's hash at `seq`.
+    /// The replicated state's hash: of the snapshot, or at `seq` after
+    /// the ops. (A snapshot is the state now, which is the state at `seq`
+    /// unless something changed without an op; the next op carries that.)
     pub hash: String,
     pub snapshot: Option<ReplicaSnapshot>,
     pub ops: Vec<ReplicaOp>,
@@ -1835,8 +1837,10 @@ impl Method {
             | InstrumentTypes | InstrumentList | PatternGet | PatternGetNotes | HistoryGet
             | JournalGet | JournalExport | ControllerGet | MidiPorts | ProjectList | RenderOffline
             | EngineStatus | DaemonInfo | DaemonShutdown
-            // The jam's own: not project state. A request a bridge submits
-            // is journaled when it runs.
+            // The jam's own: not project state. Listed here only so they
+            // are not journaled themselves: `replica.submit` runs any edit
+            // (journaled when it runs), so this list is no allow-list for
+            // it (the assistant refuses `replica.*`).
             | ReplicaStatus | ReplicaJoin | ReplicaLeave | ReplicaResync | ReplicaFollow | ReplicaSubmit
             | ReplicaPing | SessionPeers | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop => true,
             ParamSet | TransportPlay | TransportStop | TransportRecord | TransportLocate | ClipNew
