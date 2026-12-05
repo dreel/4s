@@ -75,7 +75,9 @@ impl RtEngine {
         let mut hand_back = |old: Returned| {
             if let Err(rtrb::PushError::Full(old)) = returns.push(old) {
                 // Cannot happen while the control side keeps its in-flight
-                // budget. Never free on the audio thread: leak instead.
+                // budget (which must count timed commands that hand things
+                // back, once anything sends them live). Never free on the
+                // audio thread: leak instead.
                 std::mem::forget(old);
             }
         };

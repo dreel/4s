@@ -599,8 +599,11 @@ pub struct Engine {
     /// engine's own, counted from its start: RFC 0014's authority epoch).
     pos: u64,
     meter_countdown: u32,
-    /// Timed commands by time (ties in the order they were scheduled).
+    /// Timed commands by time (ties in the order they were scheduled),
+    /// and how many it holds (`MAX_TIMED`, unless an offline render made
+    /// room for more).
     timed: std::collections::VecDeque<Timed>,
+    timed_room: usize,
     /// Objects timed commands handed back, for `take_returned`.
     returned: Vec<Returned>,
     /// The cell last rendered (interleaved stereo), and how much of it has
@@ -660,6 +663,7 @@ impl Engine {
             pos: 0,
             meter_countdown: 0,
             timed: std::collections::VecDeque::with_capacity(MAX_TIMED),
+            timed_room: MAX_TIMED,
             returned: Vec::with_capacity(MAX_RETURNED),
             cell: vec![0.0; CELL * 2],
             cell_len: 0,
@@ -686,12 +690,21 @@ impl Engine {
     #[must_use]
     pub fn schedule(&mut self, at: u64, cmd: Command, emit: &mut impl FnMut(Feedback)) -> Option<Returned> {
         let waiting = self.timed.front().is_some_and(|t| t.at <= self.pos);
-        if (at <= self.pos && !waiting) || self.timed.len() >= MAX_TIMED {
+        if (at <= self.pos && !waiting) || self.timed.len() >= self.timed_room {
             return self.apply(cmd, emit);
         }
         let i = self.timed.partition_point(|t| t.at <= at);
         self.timed.insert(i, Timed { at, cmd });
         None
+    }
+
+    /// Make room for `n` timed commands, so none is applied early for want
+    /// of room. It allocates: only off the audio thread (offline renders).
+    pub fn reserve_timed(&mut self, n: usize) {
+        if n > self.timed_room {
+            self.timed.reserve(n - self.timed.len());
+            self.timed_room = n;
+        }
     }
 
     /// Apply every timed command still waiting, now, in order.

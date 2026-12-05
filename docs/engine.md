@@ -36,7 +36,11 @@ multi-channel stereo mixer. Code: `crates/engine`.
   timed events render the same samples at any buffer size:
   `4s render --block-size N --block-offset K` and
   `scripts/e2e-determinism.sh` check it. Offline renders play `--input`
-  notes as timed commands.
+  notes as timed commands. Blocks of at most 64 frames run the per-block
+  work (modulation, automation, each slot and effect) more often than
+  blocks up to `MAX_BLOCK` did; a 64-bar render of drums, an eight-note
+  poly chord, two LFO routes, a delay, and a reverb took the same time
+  before and after (about 1.2 s for 128 s of audio, release build).
 - **Adding and removing instruments.** The daemon builds the
   `Box<dyn Instrument>` on the control side and sends it in
   `Command::AddInstrument`. `RemoveInstrument` takes it out of its slot and

@@ -216,16 +216,20 @@ pub fn render_graph(spec: &RenderSpec, sample_rate: u32, bars: f64, tail: f64, i
     let total = play_frames + tail_frames;
 
     // Note ons and offs by frame, in one order whatever order the input
-    // came in: a note's off before a later on at the same frame.
+    // came in.
     let at = |t: f64| ((t.max(0.0) * sample_rate as f64).round() as usize).min(total);
-    let mut cmds: Vec<(usize, bool, u8, u8, Command)> = Vec::new();
+    // On one frame: note offs, then the stop, then note ons.
+    let (off, stop, on) = (0u8, 1u8, 2u8);
+    let mut cmds: Vec<(usize, u8, u8, u8, Command)> = Vec::new();
     for n in input {
-        let on = Command::NoteOn { slot: n.slot, note: n.note, velocity: n.velocity, gate: false };
-        cmds.push((at(n.time), true, n.slot, n.note, on));
-        cmds.push((at(n.time + n.duration.max(0.0)), false, n.slot, n.note, Command::NoteOff { slot: n.slot, note: n.note }));
+        let note_on = Command::NoteOn { slot: n.slot, note: n.note, velocity: n.velocity, gate: false };
+        cmds.push((at(n.time), on, n.slot, n.note, note_on));
+        cmds.push((at(n.time + n.duration.max(0.0)), off, n.slot, n.note, Command::NoteOff { slot: n.slot, note: n.note }));
     }
-    cmds.push((play_frames, false, 0, 0, Command::Stop));
-    cmds.sort_by_key(|(f, on, slot, note, _)| (*f, *on, *slot, *note));
+    cmds.push((play_frames, stop, 0, 0, Command::Stop));
+    cmds.sort_by_key(|(f, kind, slot, note, _)| (*f, *kind, *slot, *note));
+    // Room for all of them, so dense input never applies early.
+    engine.reserve_timed(cmds.len());
 
     let mut fb = Vec::new();
     let mut samples = vec![0.0f32; total * 2];
