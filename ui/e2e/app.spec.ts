@@ -1472,9 +1472,11 @@ test("sampler: load a WAV into a pad from this computer, play it from the step v
 
 test("sampler: a song longer than a pad plays loads its first 60 s and opens the editor on all of it, to cut a hit out", async () => {
   const { page, rpc } = h;
-  // A 150 s 16-bit mono WAV at 8 kHz (longer than the 60 s margins the
+  // A 150 s 16-bit mono WAV at 4 kHz (longer than the 60 s margins the
   // editor puts around a 0..60 region): quiet, with a 220 Hz burst at 70..70.3 s.
-  const sr = 8000;
+  // Kept small, but uploading and decoding it still takes a few seconds on
+  // a slow CI runner, hence the longer wait for the pad.
+  const sr = 4000;
   const n = sr * 150;
   const buf = Buffer.alloc(44 + n * 2);
   buf.write("RIFF", 0);
@@ -1497,7 +1499,7 @@ test("sampler: a song longer than a pad plays loads its first 60 s and opens the
   await rpc("instrument.add", { type: "sampler", id: "cut", name: null, channel: null, no_channel: false });
   await page.getByTestId("select-cut").click();
   await page.getByTestId("pad-load-cut-3").setInputFiles({ name: "song.wav", mimeType: "audio/wav", buffer: buf });
-  await expect(page.getByTestId("pad-cut-3")).toContainText("song.wav");
+  await expect(page.getByTestId("pad-cut-3")).toContainText("song.wav", { timeout: 20_000 });
   const [loaded] = (await rpc("sampler.get", { instrument: "cut" })).pads;
   expect([loaded.pad, loaded.start, loaded.end, Math.round(loaded.file_seconds)]).toEqual([3, 0, 60, 150]);
   // The editor opens on that pad, showing the whole song, and says why.
