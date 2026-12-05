@@ -6,7 +6,7 @@
 //! the replicated state (`replica_doc`: the undo doc, the metronome, and
 //! the transport). Bridges set those keys (as undo does); they never run
 //! the request. A bridge's own clients' edits go to the authority
-//! (`replica.submit`, see `replica.rs` in the daemon) and come back as
+//! (`replica.submit`, see `crates/daemon/src/link.rs`) and come back as
 //! ops: correct, but as slow as the round trip (no optimism yet).
 //!
 //! Every 2 s the authority sends the hash of the replicated state at its

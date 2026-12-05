@@ -14,6 +14,24 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Bugs
 
+- (2026-12-05, RFC 0014 phase 2 review) jam forward timeout: when a
+  forwarded request times out ("did not answer in time"), its submit stays
+  in the link's `waiting` and is resent on the next reconnect, so the edit
+  can still land after the client was told it failed (and a retry applies
+  it twice). Cancel the entry on timeout if unanswered (`link.rs`,
+  `Jam::forward`), or say the change may still apply.
+- (2026-12-05, RFC 0014 phase 2 review) jam join with followers: an
+  authority that has bridges can itself join another jam; its followers
+  stay subscribed but get no more ops and their submits fail, with nothing
+  telling them. Refuse the join while it has peers, or send them a
+  `resync` op / close them (`replica_become_bridge`).
+- (2026-12-05, RFC 0014 phase 2 review) jam undo groups: on a bridge,
+  `Core::handle` refuses every forwardable request, internal ones too, so
+  a local undo group opened before the join is never ended when its client
+  disconnects (the close path's `history.group_end` is refused silently).
+  Clear local groups in `replica_become_bridge`, and log refused internal
+  calls.
+
 - (2026-10-09, #24 review) seats: a client whose `session.hello` has no user
   counts as the host user, so a remote UI opened without `?user=` joins the
   host's seat and can change its focus and bindings
@@ -149,6 +167,9 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   another protocol version) is retried every 5 s like a network error;
   stop and report it in `4s jam` instead. No `wss://` yet (the RFC wants
   TLS for a non-local authority), and no `peers.changed` event.
+- (2026-12-05, RFC 0014 phase 2 review) jam e2e: the lossy-link step
+  checks `resyncs 0` but not that the link dropped at all; at loss 0.1 it
+  always has so far, but the check should require drops > 0.
 - (2026-12-05, part 1 review) jam hashes: `replica_tick` sends no hash
   while the replicated state has changed without a journal entry (none
   known today: the transport stops only on request), so checks would pause
