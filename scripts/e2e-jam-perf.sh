@@ -140,6 +140,12 @@ WAIT_NONE=1 check "and so does every other bridge" "held: none" held c
 # count in the late rate `4s peers` shows.
 s c daemon stop --force
 start b --join "$URL"
+# Played while bob's bridge joins (before it follows): held back, then
+# sent, so the authority holds it as his (and lets go when he does).
+s b perf E3 --instrument synth --device early
+WAIT=15 check "a note played while a bridge joins reaches the authority as its player's" "bob/early 52" held a
+s b perf E3 --off --instrument synth --device early
+WAIT_NONE=1 check "(and ends there)" "held: none" held a
 start c --join "$URL" --sim-network 30,20,0
 py 'print(wait(lambda: all(clock(d)["exchanges"] >= 8 for d in ds), 30))' b c >/dev/null
 for i in $(seq 1 30); do s a perf C4 --instrument synth; s a perf C4 --off --instrument synth; done

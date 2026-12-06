@@ -80,6 +80,8 @@ struct Conn {
     seat: Option<String>,
     /// On a bridge: it sent requests to the authority (which seated it there).
     forwarded: bool,
+    /// It said hello as a bridge (a peer once it follows).
+    bridge: bool,
 }
 
 async fn handle_connection(
@@ -117,6 +119,7 @@ async fn handle_connection(
             subscription: None,
             seat: None,
             forwarded: false,
+            bridge: false,
         };
     while let Some(msg) = source.next().await {
         match msg {
@@ -265,6 +268,9 @@ async fn handle_text(
             daemon.jam.peer_perf(conn.id, late);
             Ok(json!({ "t": t }))
         }
+        // A bridge's player before it follows: not on the jam's clock yet
+        // (its link holds them back until then).
+        Request::PerfEvent(_) if conn.bridge => Err(RpcError::failed("a bridge's performance waits until it follows")),
         Request::SessionPeers(_) if daemon.jam.bridged() => {
             daemon.jam.call(json!({ "method": "session.peers", "params": {} })).await
         }
@@ -314,6 +320,7 @@ fn hello(core: &Shared, conn: &mut Conn, token: Option<&str>, p: HelloParams) ->
     }
     conn.user = p.user.clone().map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
     conn.seat = p.seat.clone();
+    conn.bridge = p.role == Some(Role::Bridge);
     let client_id = format!("{}#{}", conn.name, conn.id);
     let mut c = core.lock().unwrap();
     let role = c.role();

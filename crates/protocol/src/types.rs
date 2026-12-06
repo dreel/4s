@@ -881,7 +881,8 @@ pub struct PerfEvent {
     /// (default: now).
     #[serde(default)]
     pub t: Option<f64>,
-    /// Who played it (default: the caller's user).
+    /// Who played it: set by the replica that sends it on (from a client,
+    /// always the client's own user).
     #[serde(default)]
     pub user: Option<String>,
     /// The seat it was played in (default: the caller's).

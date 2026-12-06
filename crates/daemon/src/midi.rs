@@ -23,18 +23,21 @@ pub struct MidiMessage {
 /// Puts a driver's timestamps (microseconds from some origin of its own)
 /// on `Instant`s: the driver's clock plus the smallest lag seen between a
 /// stamp and its callback (a callback runs late, never early), let grow
-/// only slowly (a driver clock slower than ours) or at once after a lag
-/// over 20 ms beyond it (a driver whose clock restarted).
+/// only slowly (a driver clock slower than ours) or at once after three
+/// lags in a row over 20 ms beyond it (a driver whose clock restarted; one
+/// is a late callback).
 struct DriverClock {
     origin: Instant,
     /// Nanoseconds since `origin` minus the driver's, at the smallest lag.
     line: Option<i128>,
     last: i128,
+    /// Callbacks in a row far later than the line.
+    over: u32,
 }
 
 impl DriverClock {
     fn new() -> Self {
-        Self { origin: Instant::now(), line: None, last: 0 }
+        Self { origin: Instant::now(), line: None, last: 0, over: 0 }
     }
 
     fn at(&mut self, stamp_us: u64, now: Instant) -> Instant {
@@ -44,7 +47,10 @@ impl DriverClock {
             None => measured,
             Some(old) => {
                 let later = old + (arrived - self.last).max(0) / 10_000;
-                if measured > later + 20_000_000 { measured } else { measured.min(later) }
+                // Far later than the line three times in a row: the
+                // driver's clock restarted (once is a late callback).
+                self.over = if measured > later + 20_000_000 { self.over + 1 } else { 0 };
+                if self.over >= 3 { measured } else { measured.min(later) }
             }
         };
         self.line = Some(line);

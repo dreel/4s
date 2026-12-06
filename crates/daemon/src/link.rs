@@ -571,6 +571,7 @@ impl Session<'_> {
         let mut following = true;
         // Ops that arrive before the follow is answered wait for it.
         let mut early: Vec<ReplicaOp> = Vec::new();
+        let mut held_back: Vec<PerfEvent> = Vec::new();
         // Requests not yet answered go again: the authority runs an op once.
         for (p, _) in self.waiting.iter() {
             let op = p.op.clone();
@@ -650,6 +651,11 @@ impl Session<'_> {
                                 let caught = c.replica_caught_up(r, ORIGIN) && early.drain(..).all(|op| c.replica_apply(&op, ORIGIN));
                                 early.clear();
                                 following = !caught;
+                                if caught {
+                                    for ev in held_back.drain(..) {
+                                        ob.call("perf.event", serde_json::to_value(ev).unwrap(), Pending::Perf);
+                                    }
+                                }
                                 if !caught {
                                     c.replica_forget();
                                     let resume = c.replica_resume();
@@ -745,8 +751,14 @@ impl Session<'_> {
                         ob.clock();
                     }
                 }
+                // Held back while it catches up (the authority takes a
+                // bridge's events once it follows), then sent in order.
                 Some(ev) = perf.recv() => {
-                    ob.call("perf.event", serde_json::to_value(ev).unwrap(), Pending::Perf);
+                    if following {
+                        held_back.push(ev);
+                    } else {
+                        ob.call("perf.event", serde_json::to_value(ev).unwrap(), Pending::Perf);
+                    }
                 }
                 _ = ping.tick() => {
                     let (events, late) = self.core.lock().unwrap().perf_counts();

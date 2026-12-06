@@ -16,7 +16,8 @@ export type PerfEvent = {
  */
 t: number | null, 
 /**
- * Who played it (default: the caller's user).
+ * Who played it: set by the replica that sends it on (from a client,
+ * always the client's own user).
  */
 user: string | null, 
 /**

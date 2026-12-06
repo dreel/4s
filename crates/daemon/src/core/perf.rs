@@ -241,9 +241,10 @@ impl Core {
             None => self.default_instrument(client)?,
         };
         let slot = self.slot(&id)?;
-        let user = p
-            .user
-            .or(user.map(str::to_string))
+        // A client plays as its own user (a bridge's players reach the
+        // authority through `perf_remote`).
+        let user = user
+            .map(str::to_string)
             .unwrap_or_else(|| self.host_user.clone());
         let device = p.device.unwrap_or_else(|| "cli".into());
         let seat = match p.seat {
@@ -304,8 +305,9 @@ impl Core {
             PerfKind::NoteOn => {
                 let velocity = ev.data.velocity.unwrap_or(1.0).clamp(0.0, 1.0);
                 let key = seats::input_key(0, note);
-                self.held
-                    .retain(|h| !(h.holder == holder && h.key == key && h.slot == slot));
+                self.held.retain(|h| {
+                    !(h.remote && h.holder == holder && h.key == key && h.slot == slot)
+                });
                 self.held.push(seats::Held {
                     holder: holder.clone(),
                     key,
@@ -328,8 +330,11 @@ impl Core {
             PerfKind::NoteOff => {
                 let key = seats::input_key(0, note);
                 let before = self.held.len();
-                self.held
-                    .retain(|h| !(h.holder == holder && h.key == key && h.slot == slot));
+                // Only another replica's player's (a player here by that
+                // name, after a bridge came back, is not ended by it).
+                self.held.retain(|h| {
+                    !(h.remote && h.holder == holder && h.key == key && h.slot == slot)
+                });
                 let released = self.held.len() < before;
                 if released && !self.held.iter().any(|h| h.slot == slot && h.note == note) {
                     send(self, Command::NoteFrom { at: from });
