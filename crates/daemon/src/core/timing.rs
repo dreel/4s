@@ -64,6 +64,10 @@ pub(crate) struct Timing {
     rate: f64,
     phase: Option<f64>,
     relocations: u32,
+    late_changes: u32,
+    /// The local session time of the song's tick 0 at the tempo now, from
+    /// the engine's last step (none while stopped).
+    song_zero: Option<f64>,
     /// When the engine started, in local session time, while it plays.
     started: Option<f64>,
     /// A bridge applying a timed tempo change sends it for this local
@@ -87,6 +91,8 @@ impl Timing {
             rate: 1.0,
             phase: None,
             relocations: 0,
+            late_changes: 0,
+            song_zero: None,
             started: None,
             tempo_at: None,
             tempo_late: false,
@@ -298,9 +304,15 @@ impl Core {
                 self.timing.lfos.insert((slot, lfo), (from, cycles, hz));
             }
             Feedback::Started { time } => self.timing.started = Some(time),
-            Feedback::Stopped { .. } => self.timing.started = None,
-            Feedback::Step { tick, time, .. } if self.replica.role == Role::Bridge && tick % PPQ as u64 == 0 => {
-                self.keep_beat(tick, time);
+            Feedback::Stopped { .. } => {
+                self.timing.started = None;
+                self.timing.song_zero = None;
+            }
+            Feedback::Step { tick, pos, time } => {
+                self.timing.song_zero = Some(time - pos as f64 * 60.0 / (self.tempo() * PPQ as f64));
+                if self.replica.role == Role::Bridge && tick % PPQ as u64 == 0 {
+                    self.keep_beat(tick, time);
+                }
             }
             _ => {}
         }
@@ -380,6 +392,8 @@ impl Core {
             last_perf: self.perf_last(),
             last_param: self.perf_last_param(),
             held: self.held_notes(None),
+            song_zero: t.song_zero.zip(offset).map(|(z, o)| z + o),
+            late_changes: t.late_changes,
         }
     }
 
@@ -447,6 +461,9 @@ impl Core {
         // Never before a transport change already queued (a jump onto the
         // beat): the engine applies timed commands in time order.
         let ahead = timing.and_then(|t| self.local_time(t.at)).filter(|t| *t > now + 0.005).map(|t| t.max(self.timing.last_at));
+        if timing.is_some() && ahead.is_none() {
+            self.timing.late_changes += 1;
+        }
         if let Some(tick) = locate {
             self.locate = tick;
             self.emit(origin, Event::Located { tick });

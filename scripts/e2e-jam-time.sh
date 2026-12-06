@@ -135,29 +135,25 @@ bar = 4 * 60 / 133
 k = (wall("c") - wall("a")) / bar
 print(f"bar line {round(k)} after the start (off by {abs(k - round(k)) * bar * 1000:.3f} ms)" if k > 0.5 and abs(k - round(k)) * bar < 0.001 else f"not on a bar line: {k:.4f} bars")
 ' a c
-# Where each daemon's song is, as the authority's session time at which it
-# was at tick 0 (the transport's tick against the system clock, the latest
-# of a few reads: feedback only lags).
+# Where each daemon's song is: the time (on the authority's clock) its
+# song was at tick 0, from its engine's last step report (exact: no CLI
+# latency in it), and the timed changes that reached each bridge late.
 song_zero() {
   py '
-tempo = 133
-out = {}
-for d in ds:
-    best = None
-    for _ in range(25):
-        w0 = time.time(); t = run(d, "state")["transport"]["tick"]; w1 = time.time()
-        if t is None: continue
-        z = w1 - t / 96 * 60 / tempo
-        best = z if best is None else max(best, z)
-    out[d] = best
-spread = max(abs(out[d] - out["a"]) for d in ds) * 1000
-print(("together" if spread < 15 else "apart") + f" within {spread:.1f} ms", {d: round((out[d]-out["a"])*1000,1) for d in ds})
+wait(lambda: all(clock(d)["song_zero"] is not None for d in ds), 5)
+cs = {d: clock(d) for d in ds}
+z = {d: cs[d]["song_zero"] for d in ds}
+spread = max(abs(z[d] - z["a"]) for d in ds) * 1000
+late = ", ".join("%s %d" % (d, cs[d]["late_changes"]) for d in ds[1:])
+print(("together" if spread < 1 else "apart") + f" within {spread:.3f} ms", {d: round((z[d] - z["a"]) * 1000, 3) for d in ds}, f"(late changes: {late})")
 ' "$@"
 }
 s a locate 3
 sleep 2.5
 check "a locate while playing lands on the same bar line everywhere" "together" song_zero a b c
-check "(without a jump)" "jumps 1" on c clock
+check "(without a jump: it arrived in time)" "jumps 1, late 0" py '
+c = clock("c")
+print("jumps %d, late %d" % (c["relocations"], c["late_changes"]))' c
 
 # A bridge that joins while playing queues its start on a bar line; a stop
 # that comes first must not be overtaken by it.

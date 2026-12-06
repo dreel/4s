@@ -1089,7 +1089,13 @@ impl Engine {
                 } else if self.playing {
                     // Launched clips play on.
                     self.release_arrangement_notes();
-                    self.song_pos = tick as u64;
+                    // The song is at `tick` on the tick nearest this sample:
+                    // if one fired just before (a bridge's ticks can fall a
+                    // sample either side of the authority's bar line), that
+                    // one was it, and the next is the one after.
+                    let prev = self.next_tick_at - self.tick_len;
+                    let fired = self.tick_len > 0.0 && (self.pos as f64 - prev) < self.tick_len / 2.0;
+                    self.song_pos = tick as u64 + fired as u64;
                     self.ended = false;
                 }
             }
@@ -1889,6 +1895,29 @@ pub(crate) mod tests {
         let steps: Vec<u64> =
             fb.iter().filter_map(|f| if let Feedback::Step { pos, .. } = f { Some(*pos / 24) } else { None }).collect();
         assert_eq!(&steps[..17], &(0..17).collect::<Vec<u64>>()[..]);
+    }
+
+    /// A locate while playing timed a sample either side of a tick (a
+    /// bridge's ticks fall where its clock puts them) lands the song on
+    /// that tick, not the next one.
+    #[test]
+    fn a_locate_lands_on_the_nearest_tick() {
+        for at in [95_999u64, 96_000, 96_001] {
+            let mut e = drum_engine();
+            let mut fb = vec![];
+            let _ = e.apply(Command::Play { count_in: 0 }, &mut |_| {});
+            // 120 bpm: a tick is 250 samples; the bar line is at 96000.
+            let _ = e.schedule(at, Command::Locate { tick: 768 }, &mut |f| fb.push(f));
+            render_secs(&mut e, 2.5, &mut fb);
+            let t = fb
+                .iter()
+                .find_map(|f| match f {
+                    Feedback::Step { pos: 792, time, .. } => Some(*time),
+                    _ => None,
+                })
+                .unwrap();
+            assert!((t * 48000.0 - 102_000.0).abs() <= 1.0, "locate at {at}: tick 792 at sample {}", t * 48000.0);
+        }
     }
 
     #[test]

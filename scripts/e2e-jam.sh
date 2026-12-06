@@ -157,6 +157,13 @@ s b set bass.cutoff 0.77
 check "the jam goes on without it" "agree at seq" agree a c
 check "(the other bridge has the authority's edit)" "bass.cutoff = 0.11" on c get bass.cutoff
 check "and its edits are its own" "bass.cutoff = 0.77" on b get bass.cutoff
-check "the authority has one bridge left" "authority (1 bridge)" on a jam
+# (`jam leave` answers once its connection is closed; the authority
+# notices that a moment later.)
+one_left() { # what `4s jam` on the authority says, once it has one bridge (up to 5 s)
+  local out
+  for _ in $(seq 50); do out=$(on a jam); [[ "$out" == *"authority (1 bridge)"* ]] && break; sleep 0.1; done
+  echo "$out"
+}
+check "the authority has one bridge left" "authority (1 bridge)" one_left
 
 echo "all $pass checks passed"
