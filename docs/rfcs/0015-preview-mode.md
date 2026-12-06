@@ -51,8 +51,10 @@ While preview is on, a daemon keeps, for every key the player has edited:
 - `conflict[key]`: set when the shared value under a held key changes
   after the key was first held. It records who changed it, and to what.
 
-Keys are the state keys of the undo doc (`param:...`, `event:...`,
-`lane:...`, `selected:...`, ...), the same keys ops and undo use. So a
+Keys are the state keys of the undo doc, the same keys ops and undo use.
+A preview holds only keys of things that already exist: parameters
+(`param:`), clip and pattern contents (`event:`), automation lanes
+(`lane:`), and an existing clip's length and name (`clip:`). So a
 held edit is whatever its request changed, however it was made: a
 request, a knob drag, a Block press, or a mapped CC.
 
@@ -66,8 +68,8 @@ clients, and moves played on bridges) are shared as always.
 
 | While previewing | Requests |
 |---|---|
-| **Held** (applied here, not sent) | `param.set` (but not the tempo); `pattern.*` edits; `step.set`; `clip.set`, `clip.add`, `clip.remove`, `clip.update`, `clip.length`, `clip.clear`, `clip.quantize`, `clip.rename`, `clip.lane.set`, `clip.lane.remove`, `clip.select`; a `perf.event` that moves a knob; the edits that MIDI input, the Block, and `controller.press`/`controller.knob` make |
-| **Live** (as without preview) | reads and renders; notes and other performance (`voice.*`, note `perf.event`s); `clip.launch`, `song.back`, and launches made from the Block; the transport and the tempo; seat focus and pages; MIDI connections; `project.save` (which writes the shared state, without the held edits) |
+| **Held** (applied here, not sent) | `param.set` (but not the tempo); `pattern.*` edits; `step.set`; `clip.set`, `clip.add`, `clip.remove`, `clip.update`, `clip.length`, `clip.clear`, `clip.quantize`, `clip.rename`, `clip.lane.set`, `clip.lane.remove`; a `perf.event` that moves a knob; the edits that MIDI input, the Block, and `controller.press`/`controller.knob` make |
+| **Live** (as without preview) | reads and renders; notes and other performance (`voice.*`, note `perf.event`s); `clip.launch`, `song.back`, and launches made from the Block; `clip.select` (which clip the editors edit: navigation, kept with launching rather than held, so the selection shown is the shared one); the transport and the tempo; seat focus and pages; MIDI connections; `project.save` (which writes the shared state, without the held edits) |
 | **Refused** ("send or cancel the preview first") | anything that adds or removes something (instruments, channels, devices, clips, placements, modulation routes, sampler pads); seat bindings and CC maps; project load, new and import; recording; undo and redo; joining a jam |
 
 Structural edits are refused rather than held. Holding one would mean
@@ -98,17 +100,38 @@ On an authority, the journal entry and the op for that change are in
 shared terms: they go from the old `base` to the new value. An undo of
 that change by the other player therefore restores the shared value, not
 the held one. A bridge's state hash already covers the confirmed values,
-not what it shows, so a bridge in preview agrees with its authority. An
-authority in preview sends and hashes the shared state, with held keys
-replaced by their `base` values, and its snapshots for joining bridges
-are of the shared state too.
+not what it shows, so a bridge in preview agrees with its authority.
+
+An authority in preview shows and plays the held values, so every path
+that leaves it, or that records the project, uses the shared state
+instead: held keys are replaced by their `base` values (or, for a
+project file, the base values are put back while it is written and the
+held ones after). Those paths are:
+
+- the ops it sends (`replica_op`), including a knob gesture's ops held
+  back until the gesture ends;
+- the hashes it sends and reports (`replica_hash`, `replica.status`);
+- the state it starts replicating from;
+- snapshots for bridges that join or resync (their project and hash);
+- `project.save`, and the base of each journal segment that
+  `journal export` and replay start from;
+- the `changes` of journal entries and undo steps, as above.
+
+Bridges take nothing else from an authority's events: they follow only
+`replica_op`, `replica_hash`, and performance events. So the authority's
+own `param_changed` and similar events, which do carry held values, stay
+with its own clients.
 
 ### Send
 
 `preview.commit` (`4s preview send`) sends every held key's value as one
 request, `preview.apply {sets}`. There is no review step, as Sam asked.
 At the authority, `preview.apply` sets the keys the same way undo does
-(`apply_sets`). It is one journal entry, one undo step for the sender
+(`apply_sets`), with two guards that make it all or nothing. Before
+setting anything, it refuses a key that is not one a preview holds, and
+a `clip:` key whose clip no longer exists (setting one would create the
+clip again). After setting, any key `apply_sets` skipped (because what
+it belongs to is gone) makes it put back the keys it did set and refuse. It is one journal entry, one undo step for the sender
 (labelled "preview (N changes)"), and one op to every bridge.
 
 - **Last writer wins**, key by key. A held value replaces whatever the
@@ -116,8 +139,8 @@ At the authority, `preview.apply` sets the keys the same way undo does
   rest of RFC 0014's rule, and the conflict flags are there so the player
   sends knowingly.
 - **All or nothing.** If any key cannot be applied because what it
-  belongs to was removed meanwhile (an instrument, device, or clip; a
-  held key never creates one), the authority applies none of it. It
+  belongs to was removed meanwhile (an instrument, device, or clip), the
+  authority applies none of it. It
   refuses the send and names the keys. The preview stays on, unchanged,
   so the player can cancel or edit and send again. This is more
   predictable than dropping some keys, and partial sends are out of
@@ -246,12 +269,12 @@ before.
 
 ## Validation plan
 
-- `scripts/e2e-preview.sh`, solo: held edits change a render here; a
+- `scripts/e2e-preview.sh` covers both settings. Solo: held edits change a render here; a
   send is one journal entry and one undo step, and undo takes all of it
   back; cancel restores the render bit for bit; structural edits and
   undo are refused while previewing; a save in preview writes the shared
   state.
-- `scripts/e2e-jam-preview.sh` (authority and two bridges on simulated
+- In a jam (the same authority, now with two bridges on simulated
   links):
   - Edits held on a bridge are invisible to the others (their state and
     renders do not change) but audible in its own render.
