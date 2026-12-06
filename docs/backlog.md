@@ -269,15 +269,13 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   rm` within 80 ms, a 60 ms gap between two `Popen`s). `useRecent`
   (`ui/src/store.ts`) resets its timer on every render (depend on `at`
   and `ms` only).
-- (2026-12-06, part 2 review) jam MIDI and gestures: a `param.set` with
-  `gesture` on a bridge is always local and goes up as performance, so
-  before the first clock estimate, or after an outage longer than
-  `STAMP_RANGE`, the drag stays on the bridge and a resync reverts it
-  (send it as a plain, predicted `param.set` then). A double-click reset
-  of a fader (`controls.tsx`, `Console.tsx`) is sent as a gesture (give
-  `Fader` an `onReset`, as the knob has). MIDI learn on a bridge changes
-  the bridge's own seat config and sends nothing up (seats are the
-  authority's): refuse it there, or send it up.
+- (2026-12-06, part 2 review) jam MIDI: `controller.knob` on a bridge
+  (`page_knob` with no key, captured as a predicted `param.set`) has no
+  e2e check; e2e-jam-optimistic.sh covers the Block-knob MIDI path only.
+  An edit shown first on a bridge whose authority restarted can be
+  settled against the answer's seq from the new journal and flash a
+  rollback before its op arrives (seen in the link-down check: it ends
+  right).
 - (2026-12-06, part 1 re-gate review) jam optimistic edits: a
   `clip.launch` / `song.back` shown first switches the bridge's engine
   about half a round trip before the authority runs it, so near a launch

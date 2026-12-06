@@ -441,10 +441,10 @@ export function param(path: string): number {
 }
 
 
-/** Optimistically set a param locally, then send it. The daemon's event confirms. */
-/** Set a parameter. `gesture`: a move of a knob or fader being dragged,
- * which in a jam travels as performance (RFC 0014); a click, a typed value
- * or a reset is one plain edit. */
+/** Set a parameter, here at once (the daemon's event confirms).
+ * `gesture`: a move of a knob or fader being dragged, which in a jam
+ * travels as performance (RFC 0014); a click, a typed value or a reset is
+ * one plain edit. */
 export function setParam(path: string, value: number, gesture = false) {
   const s = app.state.snapshot;
   if (s) app.set({ snapshot: { ...s, params: { ...s.params, [path]: value } } });

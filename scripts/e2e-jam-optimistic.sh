@@ -234,4 +234,29 @@ wait
 check "everyone agrees at the end" "agree at seq" agree a b c
 check "and renders the same audio" "identical" renders_match a b c
 check "bob's bridge counts what it showed first" "rolled back 1" on b jam
+
+# ---- the link down ------------------------------------------------------------
+# A knob bob drags while his bridge's link is down cannot go up as
+# performance (its events would be lost): it is an edit shown first, sent
+# when the link is back, so it survives the resync. The authority stops
+# and comes back on its port.
+PORT=$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['url'].rsplit(':', 1)[1])")
+kill -9 "$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['pid'])")"
+check "with the link down, bob's drag is shown first and waits" "0.33 with 1 in flight (link down)" py <<'EOF'
+deadline = time.time() + 10
+while js("b", "jam").get("connected", True) and time.time() < deadline:
+    time.sleep(0.1)
+run("b", "set", "drums.kick.level", "0.33", "--gesture")
+st = js("b", "jam")
+print("%s with %d in flight (link %s)" % (run("b", "get", "drums.kick.level").split("=")[-1].strip(), st["overlay"], "up" if st["connected"] else "down"))
+EOF
+on a daemon start --no-audio --no-midi --listen "127.0.0.1:$PORT" >/dev/null
+check "and it reaches the authority when the link is back" "drums.kick.level 0.33 on a, 0.33 on b" py <<'EOF'
+level = lambda d: run(d, "get", "drums.kick.level").split("=")[-1].strip()
+deadline = time.time() + 30
+while time.time() < deadline and not (js("b", "jam").get("connected") and level("a") == level("b") == "0.33"):
+    time.sleep(0.2)
+print("drums.kick.level %s on a, %s on b" % (level("a"), level("b")))
+EOF
+check "and the jam agrees" "agree at seq" agree a b c
 echo "all $pass checks passed"

@@ -532,6 +532,7 @@ impl Core {
     pub fn replica_become_authority(&mut self) {
         self.clock_reset();
         self.set_perf_up(None);
+        self.set_link_up(false);
         self.perf_reset();
         let r = &mut self.replica;
         r.role = Role::Authority;
@@ -555,6 +556,13 @@ impl Core {
         match req {
             // Resolved against the seats here, shown at once, and sent on as
             // the edits it made.
+            // Seats are the authority's: a CC learned here would map it here only.
+            Request::MidiInput(p) if self.input_learns(p, client) => {
+                return Route::Refuse(
+                    "this daemon is a bridge: MIDI learn does not reach the authority yet; map the CC with                      `4s cc map`"
+                        .into(),
+                );
+            }
             Request::MidiInput(p) => {
                 return match self.input_effect(p, client) {
                     InputEffect::Edits if self.can_predict() => Route::Predict,
@@ -566,8 +574,12 @@ impl Core {
                     _ => Route::Local,
                 };
             }
-            // A knob being turned plays here and goes up as performance.
-            Request::ParamSet(p) if p.gesture == Some(true) && p.path != "transport.tempo" => return Route::Local,
+            // A knob being turned plays here and goes up as performance
+            // (with the link down, or before a clock estimate, it is a
+            // plain edit shown first: `replica_predict` drops the flag).
+            Request::ParamSet(p) if p.gesture == Some(true) && p.path != "transport.tempo" && self.perf_moves_shared() => {
+                return Route::Local;
+            }
             // The tempo moves the jam's beat grid: the authority times it
             // (shown first, the bridge's engine would change tempo early).
             Request::ParamSet(p) if p.path == "transport.tempo" => return Route::Forward,
@@ -850,6 +862,8 @@ impl Core {
     pub fn replica_predict(&mut self, req: Request, origin: &str, client: &str, user: &str, seat: Option<String>) -> RpcResult {
         let req = match req {
             Request::ClipLaunch(p) => Request::ClipLaunch(self.launch_resolved(p, client)),
+            // A gesture that cannot go up as performance now: an edit.
+            Request::ParamSet(p) => Request::ParamSet(ParamSetParams { gesture: None, ..p }),
             r => r,
         };
         let sent = req.clone();

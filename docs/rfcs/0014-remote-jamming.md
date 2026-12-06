@@ -744,8 +744,11 @@ open (`crates/daemon/src/core/replica.rs`):
 - **Knob moves** from a player here (MIDI, `perf.event`, and a
   `param.set` with `gesture`, which the app's knob and fader drags send
   and `4s set --gesture` too) are performance, as in phase 3, not
-  predicted edits; a knob moved through `controller.knob`, or with the
-  link down, is a predicted `param.set`.
+  predicted edits; a knob moved through `controller.knob`, or while the
+  link is down or has no clock estimate yet (its events would be lost),
+  is a predicted `param.set`, sent when the link is back. The tempo is
+  never shown first: a tempo move goes up as a `param.set`. MIDI learn
+  is refused on a bridge (seats are the authority's).
 - **Confirmed state.** A bridge keeps the authority's replicated state
   apart (`confirmed`, with who set each key last); ops update it in
   full and the live state only for keys no edit of ours holds. Hashes

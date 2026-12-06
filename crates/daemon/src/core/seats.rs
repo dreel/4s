@@ -715,6 +715,13 @@ impl Core {
     /// is pitch bend, a gesture that plays at once.
     /// Malformed input or an unknown seat counts as playing, so its error
     /// is journaled.
+    /// A CC that a learning seat would map (`seat.learn_cc`).
+    pub(super) fn input_learns(&self, p: &MidiInputParams, client: &str) -> bool {
+        let d = &p.data;
+        let seat = p.seat.clone().unwrap_or_else(|| self.client_seat(client).unwrap_or_else(|| self.host_seat.clone()));
+        d.len() >= 3 && d[0] & 0xf0 == 0xb0 && self.seats.get(&seat).is_some_and(|s| s.learning.is_some())
+    }
+
     pub(super) fn input_effect(&self, p: &MidiInputParams, client: &str) -> InputEffect {
         let d = &p.data;
         let valid = d.first().is_some_and(|s| *s >= 0x80) && d[1..].iter().all(|b| *b < 0x80);
