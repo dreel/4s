@@ -122,6 +122,8 @@ check "(one op)" "1 param.set: ann" py '
 es = [e for e in run("b", "journal", "--limit", "1000")["entries"] if e["method"] == "param.set" and e["user"] == "ann"]
 print(f"{len(es)} param.set: ann")' b
 check "the hashes agree" "agree; resyncs 0, 0" agree a b c
+check "the tempo is no knob move (it moves the beat grid: an edit)" "the tempo is an edit" on b perf 130 --param transport.tempo
+check "(on the authority too)" "the tempo is an edit" on a perf 130 --param transport.tempo
 
 # A knob move stamped by its source plays at t + D: the engine has it on
 # the sample (by the system clock, within 1 ms), and it shows within a

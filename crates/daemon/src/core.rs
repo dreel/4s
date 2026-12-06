@@ -1079,6 +1079,8 @@ impl Core {
         let before = self.param_id(path).ok().map(|id| self.params[id].value);
         let set = self.set_param(path, value, origin)?;
         self.record_move(path, set.value);
+        // A value that did not change is no move: it neither sends an
+        // event nor keeps a gesture going.
         if before != Some(set.value) {
             self.perf_param(path, set.value);
         }

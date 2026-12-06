@@ -332,6 +332,11 @@ impl Core {
                 .data
                 .value
                 .ok_or_else(|| RpcError::invalid("a param event has a value"))?;
+            // The tempo moves the jam's beat grid: an edit, timed by the
+            // authority (others drop it in `perf_remote_param` too).
+            if path == "transport.tempo" {
+                return Err(RpcError::invalid("the tempo is an edit, not a knob move: `4s set transport.tempo`"));
+            }
             self.perf_begin(local, &user, &seat, &device);
             self.perf_stamp(t);
             let r = self.set_param_by_hand(&path, value, origin);
