@@ -85,7 +85,8 @@ since = float(os.environ["SINCE"])
 wait(lambda: all((wall(d) or 0) > since + 0.01 for d in ds), 10)
 walls = {d: wall(d) for d in ds}
 spread = max(abs(w - walls["a"]) for w in walls.values()) * 1000
-print(("same" if spread < 1 else "differ") + f" within {spread:.3f} ms of the authority")
+late = ", ".join("%s %d" % (d, clock(d)["late_changes"]) for d in ds[1:])
+print(("same" if spread < 1 else "differ") + f" within {spread:.3f} ms of the authority (late changes: {late})")
 ' "$@"
 }
 
@@ -135,6 +136,11 @@ s b jam delay 60ms
 check "a bridge sets it on the authority" "delay 60 ms" on a jam delay
 sleep 0.5 # c's link is slow
 check "and every bridge has it" "delay 60 ms" on c jam delay
+# From here a playout delay with room for a loaded machine: a change that
+# reaches a bridge after its time is not lost (it jumps onto the beat, a
+# bar later), but these checks are of changes that arrive in time.
+s b jam delay 300ms
+py 'wait(lambda: all(run(d, "jam")["delay_ms"] == 300 for d in ds))' a b c
 
 s b play
 check "play starts on the same sample everywhere" "same within" same_start a b c
@@ -180,6 +186,24 @@ check "a locate while playing lands on the same bar line everywhere" "together" 
 check "(without a jump: it arrived in time)" "jumps 1, late 0" py '
 c = clock("c")
 print("jumps %d, late %d" % (c["relocations"], c["late_changes"]))' c
+# The authority stalls for 300 ms while playing (its engine loses that
+# time: its clock moves later at once). Its bridges hear of the move at
+# once and keep to its song.
+stall() { # stall <daemon> <seconds>
+  py '
+sig = __import__("signal")
+pid = json.load(open(f"{tmp}/{ds[0]}/4sd.json"))["pid"]
+os.kill(pid, sig.SIGSTOP); time.sleep(float(ds[1])); os.kill(pid, sig.SIGCONT)
+' "$@"
+}
+stall a 0.3
+s a locate 2
+sleep 2.5
+check "an authority stalled for 300 ms: a locate still lands together everywhere" "together" song_zero a b c
+stall b 0.3
+s a locate 3
+sleep 2.5
+check "a bridge stalled for 300 ms: so does the next" "together" song_zero a b c
 
 # A bridge that joins while playing queues its start on a bar line; a stop
 # that comes first must not be overtaken by it.
