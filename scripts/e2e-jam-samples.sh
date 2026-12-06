@@ -17,13 +17,13 @@ cargo build -q -p fours-daemon -p fours-cli
 BIN=target/debug/4s
 TMP=$(mktemp -d)
 unset FOURS_URL FOURS_DATA_DIR FOURS_TOKEN FOURS_JOIN_TOKEN FOURS_BLOB_CACHE_MB
-who() { case $1 in a) echo ann ;; b) echo bob ;; c) echo cat ;; d) echo dan ;; esac; }
+who() { case $1 in a) echo ann ;; b) echo bob ;; c) echo cat ;; d) echo dan ;; e) echo eve ;; esac; }
 on() { # on <a|b|c|d> <4s args...>: run the CLI against that daemon, as its user
   local d=$1; shift
   FOURS_DATA_DIR="$TMP/$d" FOURS_USER="$(who "$d")" "$BIN" "$@"
 }
 s() { on "$@" >/dev/null; }
-trap 'for d in a b c d; do on $d daemon stop --force </dev/null >/dev/null 2>&1 || true; done; rm -rf "$TMP"' EXIT
+trap 'for d in a b c d e; do on $d daemon stop --force </dev/null >/dev/null 2>&1 || true; done; rm -rf "$TMP"' EXIT
 pass=0
 check() { # check <description> <expected substring> <command...>
   local desc=$1 want=$2; shift 2
