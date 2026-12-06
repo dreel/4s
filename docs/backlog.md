@@ -236,6 +236,15 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 - (2026-12-05, RFC 0014 phase 2 review) jam e2e: the lossy-link step
   checks `resyncs 0` but not that the link dropped at all; at loss 0.1 it
   always has so far, but the check should require drops > 0.
+- (2026-12-06, #74 re-gate review) jam knob moves: a `param` perf
+  event on a bridge whose link is down (or one the authority refuses)
+  still changes the bridge's replicated state through
+  `set_param_by_hand`, and the link drops the event, so the bridge
+  differs until a hash check resyncs it (refuse it there, or roll it
+  back). When several gestures end in one tick, the flushed op's user is
+  whichever `retain` visited last (HashMap order: arbitrary). `perf_tick`
+  takes due moves out with `position` + `remove`, O(n^2) on a long queue
+  (pop from the front: `at` is nearly in order).
 - (2026-12-05, part 1 review) jam hashes: `replica_tick` sends no hash
   while the replicated state has changed without a journal entry (none
   known today: the transport stops only on request), so checks would pause

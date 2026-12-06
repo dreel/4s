@@ -169,6 +169,7 @@ async fn handle_connection(
             // Its players' keys are up now, everywhere.
             c.perf_peer_gone(conn.id);
         }
+        c.perf_conn_gone(conn.id);
         for b in c.bridged_clients(&format!("bridge:{}/", conn.id)) {
             c.bridged_gone(&b);
         }
