@@ -660,7 +660,9 @@ Clock and transport (`crates/daemon/src/clock.rs`,
   against the truth on one machine (each daemon's `epoch_unix`), that
   play, a restart, and a tempo change land on the same sample everywhere,
   the PLL's phase, and a bridge that joins while playing landing on a bar
-  line.
+  line. A joiner's start is the authority's bar line exactly, mapped to
+  its engine through the clock estimate it has then (a few exchanges):
+  the e2e allows 2 ms there, and 1 ms for the beat the PLL holds after.
 
 Performance (`crates/daemon/src/core/perf.rs`):
 
