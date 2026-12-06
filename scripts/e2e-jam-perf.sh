@@ -114,6 +114,20 @@ else: wait(lambda: has(), float(os.environ["WAIT"]))
 print("held: " + (", ".join("%s/%s %d" % (h["user"], h["device"], h["note"]) for h in clock(ds[0])["held"]) or "none"))' "$@"
 }
 check "and on cat's bridge" "bob/keys 48" held c
+# A resync (a snapshot) keeps it: bob's key is still down on his bridge,
+# which ends it when he lets go; cat's keeps holding it, exactly once.
+s b jam resync
+s c jam resync
+sleep 1
+check "a bridge's own held key survives its resync" "held: bob/keys 48" held b
+check "a resync holds the others' notes exactly once" "bob/keys 48 once" py '
+h = [x for x in clock("c")["held"] if x["note"] == 48]
+print("bob/keys 48 " + ("once" if len(h) == 1 else f"{len(h)} times"))' c
+s b perf C3 --off --instrument synth --device keys
+WAIT_NONE=1 check "letting go after the resync ends it on the authority" "held: none" held a
+WAIT_NONE=1 check "and on cat's bridge" "held: none" held c
+s b perf C3 --instrument synth --device keys
+WAIT=5 check "(held again)" "bob/keys 48" held c
 s c daemon stop --force
 start c --join "$URL" --sim-network 30,1,0
 WAIT=15 check "a bridge that joins meanwhile holds it too (from the snapshot)" "bob/keys 48" held c

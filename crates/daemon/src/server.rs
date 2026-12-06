@@ -361,7 +361,7 @@ fn follow(
     let mut c = core.lock().unwrap();
     daemon.jam.peer_followed(conn.id, &conn.name, conn.user.clone());
     let peers = daemon.jam.peers(&c);
-    let r = c.replica_follow(&p, peers);
+    let r = c.replica_follow(&p, peers, conn.id);
     if r.is_err() {
         daemon.jam.peer_gone(conn.id);
     }

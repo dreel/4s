@@ -82,7 +82,10 @@ the authority's bar lines. `scripts/e2e-jam-perf.sh` plays live notes
 clock), that a player's held note is held everywhere until their bridge
 is killed, that late notes under jitter are counted in `4s peers`, and
 that a take recorded on the authority from a bridge's notes matches one
-played into a solo daemon tick for tick.
+played into a solo daemon tick for tick. A held key survives a resync
+of its own bridge and is held exactly once on the others. MIDI driver
+timestamps (`DriverClock`) are covered by a unit test only
+(`midi::tests`): no harness drives real MIDI ports.
 
 Not yet: golden renders, spectral checks.
 

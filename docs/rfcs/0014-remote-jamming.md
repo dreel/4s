@@ -676,9 +676,12 @@ Performance (`crates/daemon/src/core/perf.rs`):
   player's note as `perf:<user>/<device>`, and that player's note-off
   releases it. When the authority loses a bridge, it releases that
   bridge's players' notes and sends their note-offs, stamped when it
-  noticed, to the other bridges. A snapshot carries the notes the
-  authority holds (`held`), and a bridge holds them too. `4s clock` lists
-  the notes a daemon holds for players.
+  noticed, to the other bridges. Every follow answer (a snapshot or ops)
+  carries the notes the authority holds for the other replicas' players
+  (`held`), and the bridge holds exactly those, ending any whose note-off
+  it missed while its link was down; its own players' keys stay down
+  through a snapshot. `4s clock` lists the notes a daemon holds for
+  players.
 - **Testing**: `scripts/e2e-jam-perf.sh` checks, against the system
   clock on one machine, that a note from either bridge (one on a 30 ms
   link) and from the authority plays at `t + D` on the others, on the

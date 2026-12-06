@@ -378,7 +378,7 @@ impl Core {
             perf_events: self.perf_counts().0,
             perf_late: self.perf_counts().1,
             last_perf: self.perf_last(),
-            held: self.held_notes(),
+            held: self.held_notes(None),
         }
     }
 

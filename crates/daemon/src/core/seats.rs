@@ -60,6 +60,8 @@ pub(super) struct Held {
     pub slot: u8,
     pub note: u8,
     pub velocity: f32,
+    /// Held for another replica's player (`perf_remote`, a catch-up).
+    pub remote: bool,
 }
 
 /// Pickup state of one knob: the parameter it drives, the value it last
@@ -641,7 +643,7 @@ impl Core {
         // two bindings holds both notes, and its note-off releases both.
         let velocity = velocity.clamp(0.0, 1.0);
         self.held.retain(|h| !(h.holder == holder && h.key == key && h.slot == slot && h.note == note));
-        self.held.push(Held { holder: holder.to_string(), key, slot, note, velocity });
+        self.held.push(Held { holder: holder.to_string(), key, slot, note, velocity, remote: false });
         // A player's note: stamped when it was played, and sent to the jam.
         self.perf_note_from();
         self.send(Command::NoteOn { slot, note, velocity, gate: false });

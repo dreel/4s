@@ -118,10 +118,10 @@ impl Core {
         }
     }
 
-    /// Who plays through `holder` here, now: a device's or a client's
-    /// player (none for another replica's player, whose own replica tells
-    /// the others).
-    fn player_of(&self, holder: &str) -> Option<Source> {
+    /// Who plays through `holder` here: (user, seat, device). A device
+    /// or client here plays as its user (the host user for a device here);
+    /// another replica's player is named in its holder (no seat).
+    fn player_name(&self, holder: &str) -> Option<(String, String, String)> {
         let client_user = |c: &str| {
             self.clients
                 .get(c)
@@ -132,22 +132,34 @@ impl Core {
             self.client_seat(c)
                 .unwrap_or_else(|| self.host_seat.clone())
         };
-        let (user, seat, device) = if let Some(d) = holder.strip_prefix("midi:") {
-            (
+        if let Some((user, device)) = holder.strip_prefix("perf:").and_then(|x| x.split_once('/')) {
+            Some((user.to_string(), String::new(), device.to_string()))
+        } else if let Some(d) = holder.strip_prefix("midi:") {
+            Some((
                 self.host_user.clone(),
                 self.host_seat.clone(),
                 d.to_string(),
-            )
+            ))
         } else if let Some((c, d)) = holder
             .strip_prefix("input:")
             .and_then(|x| x.rsplit_once(':'))
         {
-            (client_user(c), client_seat(c), d.to_string())
+            Some((client_user(c), client_seat(c), d.to_string()))
         } else if holder.starts_with("conn:") {
-            (client_user(holder), client_seat(holder), "app".to_string())
+            Some((client_user(holder), client_seat(holder), "app".to_string()))
         } else {
+            None
+        }
+    }
+
+    /// Who plays through `holder` here, now: a device's or a client's
+    /// player (none for another replica's player, whose own replica tells
+    /// the others).
+    fn player_of(&self, holder: &str) -> Option<Source> {
+        if holder.starts_with("perf:") {
             return None;
-        };
+        }
+        let (user, seat, device) = self.player_name(holder)?;
         Some(Source {
             t: self.authority_now(),
             user,
@@ -282,12 +294,11 @@ impl Core {
         let due = t + self.timing.delay - offset;
         let late = due < now + MARGIN;
         let from = self.timing.clock.sample(t - offset);
-        let at = (!late).then_some(due);
-        let send = |c: &mut Core, cmd: Command| match at {
-            Some(at) => {
-                c.send_at(at, cmd);
-            }
-            None => c.send(cmd),
+        // A late one goes on the timed queue too (due now), behind any
+        // earlier event still waiting there.
+        let at = if late { now } else { due };
+        let send = |c: &mut Core, cmd: Command| {
+            c.send_at(at, cmd);
         };
         match ev.kind {
             PerfKind::NoteOn => {
@@ -301,6 +312,7 @@ impl Core {
                     slot,
                     note,
                     velocity,
+                    remote: true,
                 });
                 send(self, Command::NoteFrom { at: from });
                 send(
@@ -415,26 +427,16 @@ impl Core {
         }
     }
 
-    /// The notes held here for players, for a snapshot: (user, device) for
-    /// each holder (a device here is the host user's).
-    pub(super) fn held_notes(&self) -> Vec<HeldNote> {
+    /// The notes held here for players, by (user, device), as
+    /// `player_name` names them. On the authority, for bridge `follower`:
+    /// all but its own players' (it holds those itself).
+    pub(super) fn held_notes(&self, follower: Option<u64>) -> Vec<HeldNote> {
+        let own = follower.and_then(|c| self.perf.peers.get(&c));
         self.held
             .iter()
+            .filter(|h| !own.is_some_and(|o| o.contains(&h.holder)))
             .filter_map(|h| {
-                let (user, device) = match h
-                    .holder
-                    .strip_prefix("perf:")
-                    .and_then(|x| x.split_once('/'))
-                {
-                    Some((u, d)) => (u.to_string(), d.to_string()),
-                    None => {
-                        let device = h
-                            .holder
-                            .strip_prefix("midi:")
-                            .or_else(|| h.holder.rsplit(':').next())?;
-                        (self.host_user.clone(), device.to_string())
-                    }
-                };
+                let (user, _, device) = self.player_name(&h.holder)?;
                 let instrument = self
                     .instruments
                     .iter()
@@ -452,19 +454,82 @@ impl Core {
             .collect()
     }
 
-    /// A bridge's snapshot: hold what the authority holds.
-    pub(super) fn hold_snapshot_notes(&mut self, held: Vec<HeldNote>) {
-        for n in held {
-            let Some(slot) = self.slot_of(&n.instrument) else {
+    /// A bridge caught up (a snapshot, or ops after its link was down):
+    /// hold exactly the notes the authority holds for other players,
+    /// ending any whose note-off it missed. Its own players' stay.
+    pub(super) fn perf_hold_exactly(&mut self, held: Vec<HeldNote>) {
+        let want: Vec<seats::Held> = held
+            .into_iter()
+            .filter(|n| n.note <= 127)
+            .filter_map(|n| {
+                Some(seats::Held {
+                    holder: holder(&n.user, &n.device),
+                    key: seats::input_key(0, n.note),
+                    slot: self.slot_of(&n.instrument)?,
+                    note: n.note,
+                    velocity: n.velocity.clamp(0.0, 1.0),
+                    remote: true,
+                })
+            })
+            .collect();
+        let same = |a: &seats::Held, b: &seats::Held| {
+            a.holder == b.holder && a.key == b.key && a.slot == b.slot && a.note == b.note
+        };
+        let stale: Vec<seats::Held> = self
+            .held
+            .iter()
+            .filter(|h| h.remote && !want.iter().any(|w| same(w, h)))
+            .cloned()
+            .collect();
+        self.held
+            .retain(|h| !(h.remote && !want.iter().any(|w| same(w, h))));
+        for h in stale {
+            if !self.held.iter().any(|x| x.slot == h.slot && x.note == h.note) {
+                self.send(Command::NoteOff {
+                    slot: h.slot,
+                    note: h.note,
+                });
+            }
+        }
+        for w in want {
+            if !self.held.iter().any(|h| same(h, &w)) {
+                self.send(Command::NoteOn {
+                    slot: w.slot,
+                    note: w.note,
+                    velocity: w.velocity,
+                    gate: false,
+                });
+                self.held.push(w);
+            }
+        }
+    }
+
+    /// A project load lets go of every note: the ones this replica's own
+    /// players hold (keys still down), by instrument, to hold again after.
+    pub(super) fn local_held(&self) -> Vec<(seats::Held, String)> {
+        self.held
+            .iter()
+            .filter(|h| !h.remote)
+            .filter_map(|h| {
+                let id = self.instruments.iter().find(|i| i.slot == h.slot)?.id.clone();
+                Some((h.clone(), id))
+            })
+            .collect()
+    }
+
+    pub(super) fn hold_again(&mut self, local: Vec<(seats::Held, String)>) {
+        for (mut h, id) in local {
+            let Some(slot) = self.slot_of(&id) else {
                 continue;
             };
-            let _ = self.hold_note(
-                &holder(&n.user, &n.device),
-                seats::input_key(0, n.note),
+            h.slot = slot;
+            self.send(Command::NoteOn {
                 slot,
-                n.note,
-                n.velocity,
-            );
+                note: h.note,
+                velocity: h.velocity,
+                gate: false,
+            });
+            self.held.push(h);
         }
     }
 

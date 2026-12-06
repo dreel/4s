@@ -289,6 +289,12 @@ pub struct ReplicaFollowResult {
     pub hash: String,
     pub snapshot: Option<ReplicaSnapshot>,
     pub ops: Vec<ReplicaOp>,
+    /// The notes the authority holds for other replicas' players (keys
+    /// down), with a snapshot or ops alike: the bridge holds exactly these
+    /// for them (it may have missed a note-off while its link was down).
+    /// Its own players' notes are not among them.
+    #[serde(default)]
+    pub held: Vec<HeldNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -303,9 +309,6 @@ pub struct ReplicaSnapshot {
     pub clock: Option<ReplicaClock>,
     /// The bridges following the authority.
     pub peers: Vec<Peer>,
-    /// Notes the authority holds for its players (their keys are down).
-    #[serde(default)]
-    pub held: Vec<HeldNote>,
 }
 
 /// A request a bridge forwards for one of its own clients.

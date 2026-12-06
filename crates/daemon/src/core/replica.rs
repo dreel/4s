@@ -217,7 +217,7 @@ impl Core {
     /// `replica.follow`: a snapshot, or the ops since the bridge's last.
     /// Taken under the lock with the subscription, so nothing falls
     /// between them.
-    pub fn replica_follow(&mut self, p: &ReplicaFollowParams, peers: Vec<Peer>) -> Result<ReplicaFollowResult, RpcError> {
+    pub fn replica_follow(&mut self, p: &ReplicaFollowParams, peers: Vec<Peer>, follower: u64) -> Result<ReplicaFollowResult, RpcError> {
         if self.replica.role != Role::Authority {
             return Err(RpcError::failed("this daemon is a bridge: follow its authority instead"));
         }
@@ -242,12 +242,12 @@ impl Core {
                     locate: self.locate,
                     clock: Some(self.replica_clock()),
                     peers,
-                    held: self.held_notes(),
                 }),
                 hash_of(&now),
             ),
         };
-        Ok(ReplicaFollowResult { epoch, seq: self.replica.seq, hash, snapshot, ops: ops.unwrap_or_default() })
+        let held = self.held_notes(Some(follower));
+        Ok(ReplicaFollowResult { epoch, seq: self.replica.seq, hash, snapshot, ops: ops.unwrap_or_default(), held })
     }
 
     /// Start sending ops (the first follow or bridged request).
@@ -468,7 +468,7 @@ impl Core {
         if self.replica.role != Role::Bridge {
             return true;
         }
-        match r.snapshot {
+        let caught = match r.snapshot {
             Some(snap) => {
                 self.replica_load(snap, r.seq, &r.hash, origin);
                 self.replica.followed = Some(r.epoch);
@@ -480,10 +480,17 @@ impl Core {
                 }
                 r.ops.iter().all(|op| self.replica_apply(op, origin))
             }
+        };
+        if caught {
+            self.perf_hold_exactly(r.held);
         }
+        caught
     }
 
     fn replica_load(&mut self, snap: ReplicaSnapshot, seq: u64, hash: &str, origin: &str) {
+        // Keys down here stay down (the follow result says what to hold
+        // for the others).
+        let local = self.local_held();
         match self.apply_project_file(&snap.project, origin) {
             Ok(warnings) => {
                 for w in warnings {
@@ -502,8 +509,7 @@ impl Core {
             self.timing.delay = c.delay_ms / 1000.0;
         }
         self.bridge_snapshot_clock(snap.clock, snap.playing, relocated, origin);
-        // The players' keys that are down (the project load let go of all).
-        self.hold_snapshot_notes(snap.held);
+        self.hold_again(local);
         for u in self.history.clear() {
             self.emit_history(&u, origin);
         }

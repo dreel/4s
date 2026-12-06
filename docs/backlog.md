@@ -148,7 +148,20 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   `transport.record`, so only the authority records takes. The app's
   notes (`voice.note_on`) go out as device `app`, so two of one user's
   apps on one bridge release each other's notes elsewhere. Late events
-  are counted, but `D` is not tuned from them.
+  are counted, but `D` is not tuned from them. Holders are
+  `perf:<user>/<device>` with no bridge in them: one user playing the
+  same device name from two bridges (the CLI's default `cli`) shares
+  one holder, and losing either bridge ends both's notes.
+- (2026-12-05, PR B review) jam performance: `Command::NoteFrom` is engine
+  state the next note takes; if the timed queue is full and one of the
+  pair goes untimed, or the note is dropped, a later note gets its stamp.
+  Carrying `from` on `NoteOn` / `NoteOff` would remove the pairing.
+- (2026-12-05, PR B review) jam performance tests: a key held through a
+  connection or a MIDI device (`conn:`, `input:`, `midi:` holders) across
+  a bridge's resync, and a bridge catching up after its link was down
+  (missed note-offs), have no e2e check: the CLI cannot hold a key past
+  its own connection, and no harness drops a link for a while. The e2e
+  covers the same code with `perf.event` holders and `jam resync`.
 - (2026-12-05, RFC 0014 phase 2) jam MIDI: on a bridge, MIDI input that
   edits (mapped knobs, a Block's pads) is refused (`Core::bridge_route`):
   it is resolved against the bridge's seats, which are not the
