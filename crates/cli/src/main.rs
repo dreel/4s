@@ -290,7 +290,8 @@ enum Cmd {
         /// Only these event types (repeatable), e.g. --type param_changed.
         #[arg(long = "type")]
         types: Vec<String>,
-        /// Exit after this many events.
+        /// Exit after this many events. Prints `watching` on stderr once
+        /// subscribed.
         #[arg(long)]
         count: Option<usize>,
     },
@@ -3549,6 +3550,11 @@ async fn run(cli: Cli) -> Result<()> {
     };
     if let Some(count) = stream_count {
         client.call(&reqs[0]).await?;
+        // On stderr, once subscribed: a script that starts a watch in the
+        // background waits for this line before making the events.
+        if let Cmd::Watch { .. } = &cli.cmd {
+            eprintln!("watching");
+        }
         let mut seen = 0;
         loop {
             let e = client.next_event().await?;
