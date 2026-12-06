@@ -111,6 +111,16 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Follow-ups
 
+- (2026-12-06, #72 gate review, left for later) (1) A locate that lands
+  within half a tick after a tick fired replays that tick from the new
+  position, solo too (`engine.rs`, locate refire); say so in
+  `docs/engine.md`. (2) A scheduled tempo change while playing sets the
+  tempo parameter at once but the grid at the bar line, so the
+  authority's `song_zero` uses the new tempo against the old grid until
+  then. (3) `jam:delay` is replicated but not saved: an authority restart
+  resets D to 40 ms. (4) `sleep_until_precisely` in `link.rs` busy-yields
+  up to 2 ms a message; it runs only under `--sim-network`, and a comment
+  should say so.
 - (2026-12-05, RFC 0014 phase 1) determinism: some instrument state still
   carries history from earlier notes, so a replica that joins late can
   differ until its voices start fresh: 808 hat and cowbell oscillator
