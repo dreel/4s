@@ -188,9 +188,13 @@ check "the hashes agree" "agree; resyncs 0, 0" agree a b c
 # `4s set --gesture` is the app's knob drag: a gesture, not an edit each.
 check "bob's \`4s set --gesture\` moves (as the app's drags) reach cat as one op, ending where he did" "1 op; cat has 0.37" py '
 before = len([e for e in run("c", "journal", "--limit", "1000")["entries"] if e["method"] == "param.set"])
+# From one connection, as the app sends them (a CLI process each could
+# outlast the 0.25 s that ends a gesture on a slow machine).
+ws = Ws("b")
 for v in (0.31, 0.33, 0.35, 0.37):
-    run("b", "set", "synth.cutoff", str(v), "--gesture")
+    ws.call("param.set", {"path": "synth.cutoff", "value": v, "gesture": True})
     time.sleep(0.03)
+ws.close()
 # Until cat has its op (sent once the knob has been still a moment).
 count = lambda: len([e for e in run("c", "journal", "--limit", "1000")["entries"] if e["method"] == "param.set"])
 wait(lambda: count() > before and run("c", "get", "synth.cutoff")["value"] == 0.37, 10)
