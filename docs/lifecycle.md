@@ -49,7 +49,16 @@ in order, and each one received drops the connection with probability
 `loss`. On such a bridge, `4s jam hold` (`replica.hold`, local clients
 only) holds every message its link sends or receives until `4s jam hold
 --off`, then delivers them in order: tests use it to have an edit in
-flight, or another's op not here yet, for as long as they look.
+flight, or another's op not here yet, for as long as they look (`4s jam
+hold --up` holds only what it sends).
+
+A daemon keeps the sample files a jam sends it in `<data-dir>/blobs/`,
+named by SHA-256 (RFC 0014 phase 5). `--blob-cache-mb N`
+(`FOURS_BLOB_CACHE_MB`, default 1024) caps it: past the cap the least
+recently used files that no pad plays are removed. `--blob-max-mb N`
+(`FOURS_BLOB_MAX_MB`, default and most 256) is the largest file a bridge
+fetches (or keeps of its own clients' loads): a pad whose file is larger
+stays silent and says why (`4s sampler`, `unavailable` in its JSON).
 
 `start` launches `4sd` in its own process group (closing the terminal or
 Ctrl-C does not affect it), waits until it is ready, and returns. It is a
@@ -110,6 +119,8 @@ Background daemons log to `<data-dir>/logs/4sd.log` (`4sd --log-file`).
 | `FOURS_DAEMON` | app | `owned`, `detached`, or `external` |
 | `FOURSD_BIN` | 4s, app | path to the `4sd` binary |
 | `FOURSD_ARGS` | app | extra daemon flags (e.g. `--no-audio --no-midi` in tests) |
+| `FOURS_BLOB_CACHE_MB` | 4sd | cap of the jam blob cache (default 1024) |
+| `FOURS_NULL_SAMPLE_RATE` | 4sd | engine rate without an audio device (default 48000; tests) |
 
 Binary lookup: `FOURSD_BIN`; in the packaged app `resources/bin/4sd`; in
 development `target/debug/4sd`; then `PATH`. The `4s daemon start` command

@@ -124,12 +124,11 @@ fn new_epoch() -> String {
     format!("{:x}-{:x}", std::process::id(), nanos)
 }
 
-/// The hash bridges and their authority compare: the replicated state
-/// without sample files, which a bridge may not have (they travel in
-/// phase 5).
+/// The hash bridges and their authority compare: the replicated state,
+/// samples too (each names its file's SHA-256, phase 5: a bridge's pad
+/// waiting for its blob has the same value as the authority's).
 fn hash_of(doc: &Doc) -> String {
-    let d: Doc = doc.iter().filter(|(k, _)| !k.starts_with("sample:")).map(|(k, v)| (k.clone(), v.clone())).collect();
-    journal::digest(&d)
+    journal::digest(doc)
 }
 
 /// Where a bridge handles a request from one of its clients.
@@ -141,6 +140,9 @@ pub enum Route {
     Forward,
     /// Here first, then at the authority (phase 4): answered at once.
     Predict,
+    /// A sampler load of a file here: its bytes go to the authority first
+    /// (`sample.upload`, hash checked), then the load (phase 5).
+    Upload,
     Refuse(String),
 }
 
@@ -249,6 +251,7 @@ impl Core {
             error: None,
             delay_ms: self.timing.delay * 1000.0,
             held: false,
+            blobs_wanted: self.blobs.wanted.len() as u32,
         }
     }
 
@@ -585,10 +588,9 @@ impl Core {
             // The tempo moves the jam's beat grid: the authority times it
             // (shown first, the bridge's engine would change tempo early).
             Request::ParamSet(p) if p.path == "transport.tempo" => return Route::Forward,
-            // An upload is a file here; the authority loads paths of its own.
-            Request::SamplerLoad(p) if p.upload.is_some() => {
-                return Route::Refuse("this daemon is a bridge: samples do not travel to the authority yet".into());
-            }
+            // A file here (a path on this host, or an upload to it): sent to
+            // the authority first, then loaded there (phase 5).
+            Request::SamplerLoad(_) => return Route::Upload,
             _ => {}
         }
         match req.kind() {

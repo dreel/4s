@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 /// Current project format version. Bump and add a migration when the format
 /// changes incompatibly.
-pub const PROJECT_FORMAT_VERSION: u32 = 8;
+pub const PROJECT_FORMAT_VERSION: u32 = 9;
 /// Oldest version this build can load. Version 1 (the fixed 8-track kit)
 /// was dropped with RFC 0004, without a migration.
 pub const OLDEST_PROJECT_FORMAT_VERSION: u32 = 2;
@@ -158,6 +158,10 @@ pub struct ProjectSampleRegion {
     /// from (on the engine host that saved it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::device::SampleOrigin>,
+    /// The SHA-256 of the file's bytes (hex), by which a jam's replicas
+    /// find it (format 9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
 }
 
 impl ProjectSample {
@@ -180,7 +184,15 @@ impl ProjectSample {
 /// `MIGRATIONS[0]` upgrades `OLDEST_PROJECT_FORMAT_VERSION` to the next one,
 /// and so on.
 type Migration = fn(Value) -> Result<Value, String>;
-const MIGRATIONS: &[Migration] = &[v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8];
+const MIGRATIONS: &[Migration] = &[v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8, v8_to_v9];
+
+/// v9 (RFC 0014 phase 5): a sample names its file's SHA-256 (`hash`), by
+/// which a jam's replicas find it. A v8 sample has none; the daemon hashes
+/// the bundle's file when it loads it, and a save writes the hash.
+fn v8_to_v9(mut v: Value) -> Result<Value, String> {
+    v["format_version"] = 9.into();
+    Ok(v)
+}
 
 /// v8 (RFC 0011): a pad's sample can be a region of a file, and a
 /// bundle's copy can say where it came from. A v7 sample (a path) is still
@@ -345,7 +357,7 @@ mod tests {
     #[test]
     fn v2_fixture_loads() {
         let p = parse_project(V2_FIXTURE).unwrap();
-        assert_eq!(p.format_version, 8);
+        assert_eq!(p.format_version, PROJECT_FORMAT_VERSION);
         assert!(p.seats.is_empty());
         assert!(p.controller.follow);
         let drums = &p.tracks["drums"];

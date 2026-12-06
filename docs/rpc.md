@@ -69,8 +69,12 @@ buses are channels added with `kind: "return"`, fed by the
 `mod.route` / `mod.unroute` connect their outputs to continuous
 parameters; `sampler.load` reads an audio file on the engine host, or a
 region of one, into a pad, RFC 0011; `sample.upload` sends a file from a
-client in chunks, and a load of it is journaled as the load of the stored
-file; `sample.info` and `sample.peaks` describe a file and its waveform,
+client in chunks (the last answer has the file's SHA-256; given a `hash`,
+bytes that do not have it are refused), and a load of it is journaled as
+the load of the stored file; `blob.get` reads a sample file by its
+SHA-256, a chunk at a time (RFC 0014 phase 5: a jam's bridges fetch the
+samples its state names with it; on a bridge, `sampler.load` sends the
+file to the authority first); `sample.info` and `sample.peaks` describe a file and its waveform,
 `sample.analyze` its tempo, bar grid, key and sections (the analysis
 runs off the core lock; a first decode does not yet), and
 `sample.play` / `sample.stop` audition a region outside the mix),

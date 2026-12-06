@@ -26,5 +26,6 @@ echo "== jam time e2e"; scripts/e2e-jam-time.sh
 echo "== jam perf e2e"; scripts/e2e-jam-perf.sh
 echo "== jam knobs e2e"; scripts/e2e-jam-knobs.sh
 echo "== jam optimistic e2e"; scripts/e2e-jam-optimistic.sh
+echo "== jam samples e2e"; scripts/e2e-jam-samples.sh
 echo "== electron e2e"; (cd ui && npm run -s test:e2e)
 echo "all checks passed"

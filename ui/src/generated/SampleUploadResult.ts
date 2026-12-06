@@ -11,4 +11,8 @@ received: number,
 /**
  * Once done: where the file is stored on the engine host.
  */
-path: string | null, };
+path: string | null, 
+/**
+ * Once done: the SHA-256 of the file's bytes (hex).
+ */
+hash: string | null, };

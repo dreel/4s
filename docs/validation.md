@@ -99,6 +99,21 @@ and renders agree at the end. `ui/e2e/jam.spec.ts` drags a knob in the
 app on a bridge: another bridge takes the moves `D` behind and gets one
 op.
 
+`scripts/e2e-jam-samples.sh` (RFC 0014 phase 5) loads files on one
+bridge and checks that the authority gets them first by SHA-256 and
+journals the load, that the other bridge fetches them and all three
+render bit-identically with the hashes (samples in them) agreeing, that a
+pad whose blob is still on its way says `downloading` and is silent (its
+fetch held with `4s jam hold --up`), that an upload not hashing as
+claimed is refused and leaves nothing, that `4s blob get` returns the
+same bytes, that a region of a pad applied on a bridge (a load of the
+pad's own path, as the app's sample editor sends it) goes up as it is
+without the file sent again, that a bridge's blob cache over its cap drops the sample no
+pad plays and keeps the rest, that a bridge joining late fetches every
+sample, that a bridge whose engine runs at 44.1 kHz (the others at 48)
+plays them and agrees on the hash, regions in it, and that a save writes hashes (format 9) and a format-8 bundle
+is hashed as it loads.
+
 No jam check reads inside a timing window: a CI runner is slow and
 uneven, and a check that needs an edit still in flight (or another's op
 not yet arrived) holds the bridge's link while it looks (`4s jam hold`,

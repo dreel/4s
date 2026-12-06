@@ -59,6 +59,11 @@ error: string | null,
 delay_ms: number, 
 /**
  * A bridge's link is held (`replica.hold`, tests on a simulated
- * network): nothing goes up or comes down until it is released.
+ * network): nothing goes up (and, unless `up_only`, nothing comes
+ * down) until it is released.
  */
-held: boolean, };
+held: boolean, 
+/**
+ * Samples a bridge is fetching from its authority (`blob.get`).
+ */
+blobs_wanted: number, };

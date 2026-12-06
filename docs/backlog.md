@@ -111,6 +111,22 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Follow-ups
 
+- (2026-12-06, #77 gate review, left for later) (1) A bridge client's
+  `sampler.load` copies any readable file into the blob cache and sends
+  it before anything checks it is audio; decode-check on the bridge
+  first. (2) A `sample.upload` that fails partway leaves the authority's
+  unfinished upload counting against the limit until it is evicted. (3)
+  Every load hashes the whole source file under the core lock. (4) The
+  app's `downloading` and `unavailable` badges have no Electron e2e. (5)
+  `docs/api-parity.md` lacks `blob.get` / `4s blob get` and `replica.hold
+  --up`. (6) `blobs.find` lists the cache directory on every lookup; keep
+  an index. (7) A bridge gives up on a blob over its limit (`4sd
+  --blob-max-mb`, at most 256 MB): a region of a long file on the
+  authority is not sent as its region alone. (8) A blob given up on
+  after bad transfers stays given up across link reconnects (only a
+  size failure need); clear the others on a new link. (9)
+  `docs/engine.md` should say how `Locate` and `Play { count_in }`
+  interact on a bridge.
 - (2026-12-06, #73 gate review, left for later) (1) `NoteFrom` is its
   own command: a timed one drained before its `NoteOn` arrives stamps
   the next untimed note (the app's) with the other player's time, and
@@ -163,12 +179,58 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   their end (`offline.rs`), but not the `Live` feedback of an input note
   clamped to the render's end, so a take can hold a note that starts at
   the very end.
-- (2026-12-05, RFC 0014 phase 2) jam samples: the snapshot and ops carry
-  the authority's sample paths; a bridge loads a pad only if the file is
-  at that path on its machine and skips it otherwise (warned in its log).
-  `sample:` keys are left out of the jam's hash so a bridge without the
-  files still agrees (`core/replica.rs`, `hash_of`). Phase 5's blobs
-  remove both. A sampler load from an upload is refused on a bridge.
+- (2026-12-05, RFC 0014 phase 5) jam samples, leftovers: (1) the app's
+  `downloading` badge on a pad has no UI e2e (the CLI e2e checks
+  `sampler.get`'s flag). (2) A bridge that leaves the jam while pads are
+  still downloading keeps them silent; it should drop them or keep
+  fetching. (3) Recording on a bridge is still refused (a take's
+  samples are not involved, but its notes are the phase-3 item below).
+  (4) The fetcher asks for one blob at a time; a jam with many large
+  samples fills a late joiner slowly, and a hash the authority can never
+  serve (its pad's file changed on disk) holds up the ones after it
+  (move it to the back after a few failures). (5) Disk work under the core lock:
+  `blob.get` reads its chunk there (up to 256 KiB a call; the first call
+  for a pad's file also hashes it), a bridge's own load is hashed and
+  written to its cache there, every `sampler.load` and finished upload
+  reads and hashes its file there (on a cache miss), and `Blobs::find`
+  lists `blobs/` on each
+  lookup (hash and write off the lock; keep an index). The source cache
+  hashes each file it decodes too, with its own hash and memo: one
+  SHA-256 for both would read it once; and a project save hashes each
+  bundle file again after writing it. (6) On a bridge,
+  the sample editor shows a region's source (`origin.path`, a file on
+  the authority's host) only if that file is on the bridge's host too:
+  only the region's own bytes travel. (7) A bridge's `sampler.load`
+  refused by the authority after its upload leaves the blob in the
+  bridge's cache and the upload on the authority (the pad and sampler
+  are checked on the bridge first, against its focus). (8) A bridge's
+  load copies its file into its blob cache and sends it before checking
+  that it decodes (the authority refuses non-audio only after the last
+  chunk): decode-check it on the bridge first. (9) `Blobs::touch` marks
+  use by mtime, which the source cache and `hash_file` take as a changed
+  file: each later load of that blob decodes and hashes it again (keep
+  the LRU order in memory). (10) A blob that arrives but does not decode
+  leaves its pads `downloading` for good (clear them or mark them
+  failed). (11) A blob in the cache under another extension is written
+  again under the wanted one. (12) On a bridge at another engine rate a
+  whole-file pad can count as a region (`whole()` compares the
+  authority's end with the bridge's `file_seconds`), so a save there
+  writes a region WAV. (13) A relative path in a bridge's `sampler.load`
+  is read in the bridge's data dir if it is a file there (else the
+  authority's): say so in `docs/rpc.md`.
+- (2026-12-05, #75 and #76 gate reviews, left for later) (1) A rollback
+  settled inside `replica_apply` is journaled twice: in the
+  `replica.rollback` entry and in the op entry's `changes` (take the op's
+  diff before settling). (2) A `pattern.toggle_step` whose result does not
+  parse stays shown and is never sent (send the toggle, or roll it back).
+  (3) A predicted request whose dispatch fails partway leaves the keys it
+  changed shown, neither overlaid nor sent. (4) `PROTOCOL_VERSION` skips
+  16 on the stack. (5) `replica_become_bridge` does not reset `link_up`
+  (`set_link_up(false)` next to `clock_reset()`). (6) MIDI learn refused
+  on a bridge has no e2e check. (7) `docs/rpc.md` does not say that on a
+  bridge `controller.press|knob` act on the bridge's own host seat, focus
+  and page. (8) `core.rs`'s gesture arm is also the solo path; a comment
+  would say so.
 - (2026-12-05, RFC 0014 phase 3) jam performance: pitch bend and
   `voice.trigger` (a gated note) play only where they are played. A bridge still refuses
   `transport.record`, so only the authority records takes. The app's

@@ -484,11 +484,11 @@ New methods (each with a CLI command, per API parity):
 | `replica.leave` | `4s jam leave` | Back to being its own authority, keeping the current state. |
 | `replica.status` | `4s jam` | Role, authority, seq, hash agreement, clock offset, pending ops. |
 | `replica.resync` | `4s jam resync` | Force a fresh snapshot. |
-| `replica.hold` | `4s jam hold [--off]` | Tests, on a `--sim-network` bridge: hold the link's messages both ways, then release them in order. |
+| `replica.hold` | `4s jam hold [--up] [--off]` | Tests, on a `--sim-network` bridge: hold the link's messages both ways (`--up`: only those it sends), then release them in order. |
 | `clock.ping` | `4s clock` | Offset/RTT exchange; the CLI prints the estimate. |
 | `perf.event` | `4s perf C3 --at <t>` | A timestamped live event (also used by `4s render --input`). |
 | `jam.delay` | `4s jam delay 40ms` | The session's playout delay `D`, an authority op. |
-| `blob.get` | `4s blob get <hash>` | Fetch sample bytes by hash. (Uploads reuse `sample.upload`, which now also returns the hash.) |
+| `blob.get` | `4s blob get <hash> [-o file]` | Fetch sample bytes by hash, a chunk at a time (the CLI checks the SHA-256). Uploads reuse `sample.upload`, which now returns the hash, and refuses bytes that do not have a `hash` it was given. |
 | `session.peers` | `4s peers` | Who is connected, their seat, RTT, late-event rate. |
 
 Events added: `replica.op`, `replica.hash`, `perf.event` (relayed), and
@@ -793,6 +793,63 @@ open (`crates/daemon/src/core/replica.rs`):
 - **Testing**: `scripts/e2e-jam-optimistic.sh` (two bridges on 80 ms
   links) and `ui/e2e/jam.spec.ts` (a knob dragged in the app on a
   bridge); see `docs/validation.md`.
+
+### Phase 5 as built
+
+Samples (`crates/daemon/src/core/blobs.rs`, `samples.rs`, `link.rs`,
+`server.rs`):
+
+- **Hashes.** Every loaded sample has the SHA-256 of its file's bytes
+  (hashed once per file while its size and modification time stay the
+  same). It is in the pad's state value (`sample:<id>.<pad>` is
+  `{path, start, end, origin?, hash}`), in `sampler.get`'s pads, and in
+  the project file (format 9, `{path, start?, end?, origin?, hash}`).
+  Bridges and their authority now hash the replicated state samples and
+  all: the `sample:` exclusion is gone.
+- **What names the file.** `path` stays the authority's path everywhere
+  (it is part of the state the hashes compare); a bridge plays its own
+  copy, by hash. A replicated snapshot gives each pad its region
+  explicitly (`start`, `end`), so a bridge whose pad still waits for its
+  blob has exactly the authority's value.
+- **The blob cache** is `<data dir>/blobs/<hash><.ext>` (the file's
+  extension, which tells the decoder its format). A bridge fetches each
+  sample the state names that is not in it: the link's fetcher calls
+  `blob.get` (256 KiB chunks, `BLOB_CHUNK_BYTES`, so a sample on its way
+  does not hold up the live events on the same link for long), one
+  sample at a time, trying again with a backoff while a pad still waits,
+  then checks the bytes' SHA-256 before keeping them. Meanwhile the pad
+  is silent (the engine has no sample for it) and `sampler.get` says
+  `downloading` (the app's pad shows it; `replica.status` counts
+  `blobs_wanted`). The cache has a size cap (`4sd --blob-cache-mb`,
+  default 1024): past it, the least recently used blobs that no pad plays
+  are removed; what pads play stays even over the cap.
+- **`blob.get`** answers from the blob cache or from a file a pad plays
+  here (if it still has that hash), so an authority serves the files its
+  pads were loaded from without copying them.
+- **A load on a bridge** (`sampler.load` with a path on the bridge's host
+  or an upload to it; `Route::Upload`) keeps the bytes in the bridge's
+  blob cache, sends them to the authority with `sample.upload` in
+  `BLOB_CHUNK_BYTES` chunks naming their SHA-256 (the authority refuses
+  an upload whose bytes hash otherwise, and the usual upload caps apply),
+  then forwards the load naming that upload. The op that comes back names
+  the hash, which the bridge has. This lifts phase 2's refusal. A load
+  of a path the jam already names (a pad's file, or its region's source:
+  the sample editor applying a region), or of a path that is no file on
+  the bridge's host, goes up as it is, for the authority to read. A
+  bridge whose engine runs at another rate cuts a pad's frames at its own
+  rate but keeps the region's seconds as the authority names them, so
+  their hashes agree (`4sd --null-sample-rate` runs a headless daemon at
+  another rate for the e2e).
+- **Projects.** A save writes the hash of each bundle file (a region is a
+  new WAV, with its own hash); a format-8 project (no hashes) is hashed
+  as it loads. An authority loading a state value whose file is gone
+  uses the blob of that hash if it has one.
+- **Tests**: `replica.hold` takes `up_only` (`4s jam hold --up`): only
+  what the bridge sends waits, so a test sees a pad downloading while its
+  `blob.get` is held. `scripts/e2e-jam-samples.sh`; see
+  `docs/validation.md`.
+- Not yet: recording on a bridge (refused, as before), and a bridge that
+  leaves the jam with pads still downloading keeps them silent.
 
 ## Impact on the principles
 

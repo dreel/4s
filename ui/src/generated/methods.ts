@@ -2,6 +2,8 @@
 import type { AudioStatus } from "./AudioStatus";
 import type { BatchParams } from "./BatchParams";
 import type { BatchResult } from "./BatchResult";
+import type { BlobChunk } from "./BlobChunk";
+import type { BlobGetParams } from "./BlobGetParams";
 import type { ChannelAddParams } from "./ChannelAddParams";
 import type { ChannelInfo } from "./ChannelInfo";
 import type { ChannelMoveParams } from "./ChannelMoveParams";
@@ -166,6 +168,7 @@ export interface Methods {
   "sampler.get": { params: SamplerGetParams; result: SamplerInfo };
   "sampler.load": { params: SamplerLoadParams; result: SamplerInfo };
   "sample.upload": { params: SampleUploadParams; result: SampleUploadResult };
+  "blob.get": { params: BlobGetParams; result: BlobChunk };
   "sample.info": { params: SampleInfoParams; result: SampleInfo };
   "sample.peaks": { params: SamplePeaksParams; result: SamplePeaks };
   "sample.analyze": { params: SampleAnalyzeParams; result: SampleAnalysis };
@@ -295,6 +298,7 @@ export const METHODS: MethodName[] = [
   "sampler.get",
   "sampler.load",
   "sample.upload",
+  "blob.get",
   "sample.info",
   "sample.peaks",
   "sample.analyze",

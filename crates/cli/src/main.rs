@@ -469,6 +469,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<JamCmd>,
     },
+    /// Sample files by content (RFC 0014): `4s blob get <hash> -o kick.wav`
+    /// fetches one from this daemon (its blob cache, or a sample a pad
+    /// plays), checks its SHA-256, and writes it here.
+    Blob {
+        #[command(subcommand)]
+        cmd: BlobCmd,
+    },
     /// The bridges in this jam: who, where their clients sit, and RTT.
     Peers,
     /// This daemon's session clock (RFC 0014); on a bridge, the
@@ -627,7 +634,13 @@ enum SampleCmd {
     },
     /// Send a file on this machine to the engine host, and print where it
     /// is stored there.
-    Upload { file: String },
+    Upload {
+        file: String,
+        /// The SHA-256 the file must have on arrival (the engine host
+        /// refuses it otherwise).
+        #[arg(long)]
+        hash: Option<String>,
+    },
     /// Audition a region of a file once through the engine (not in the mix,
     /// not recorded; a file here is sent first, as for `info`).
     Play {
@@ -744,7 +757,7 @@ fn time_arg(s: &str) -> Result<f64> {
 /// The `sample.upload` requests that send a file on this machine to the
 /// engine host in chunks, and the upload's id; `None` if there is no such
 /// file here (its path is then read on the engine host).
-fn upload_requests(file: &str) -> Result<Option<(String, Vec<Request>)>> {
+fn upload_requests(file: &str, hash: Option<String>) -> Result<Option<(String, Vec<Request>)>> {
     let local = std::path::Path::new(file);
     if !local.is_file() {
         return Ok(None);
@@ -769,6 +782,7 @@ fn upload_requests(file: &str) -> Result<Option<(String, Vec<Request>)>> {
                 offset,
                 data: base64_encode(c),
                 done: i == last,
+                hash: if i == last { hash.clone() } else { None },
             });
             offset += c.len() as u64;
             r
@@ -831,6 +845,17 @@ enum Level {
 }
 
 #[derive(Subcommand, Debug, Clone)]
+enum BlobCmd {
+    /// Fetch a sample file by its SHA-256 (in chunks, checked).
+    Get {
+        hash: String,
+        /// Write it here (default: just check it).
+        #[arg(short, long)]
+        out: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
 enum JamCmd {
     /// Join the jam of the authority at a URL (e.g. ws://studio.local:4440):
     /// this daemon becomes a bridge, its project replaced by the
@@ -860,6 +885,9 @@ enum JamCmd {
         /// Release what is held.
         #[arg(long)]
         off: bool,
+        /// Hold only what the bridge sends (what comes down still arrives).
+        #[arg(long)]
+        up: bool,
     },
     /// Debugging: follow this daemon as a bridge would, and print the
     /// snapshot or the ops since a seq.
@@ -1724,7 +1752,7 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
                     Request::SamplerLoad(SamplerLoadParams { instrument: instrument.clone(), pad: *pad, path, upload, start, end })
                 };
                 // A file here is sent first, then loaded by its upload id.
-                match upload_requests(file)? {
+                match upload_requests(file, None)? {
                     Some((token, mut requests)) => {
                         requests.push(load(None, Some(token)));
                         requests
@@ -1744,11 +1772,15 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
                 SampleCmd::Info { file }
                 | SampleCmd::Peaks { file, .. }
                 | SampleCmd::Analyze { file, .. }
-                | SampleCmd::Upload { file }
+                | SampleCmd::Upload { file, .. }
                 | SampleCmd::Play { file, .. } => file,
                 SampleCmd::Stop => unreachable!("planned above"),
             };
-            let (mut requests, path) = match upload_requests(file)? {
+            let claimed = match cmd {
+                SampleCmd::Upload { hash, .. } => hash.clone(),
+                _ => None,
+            };
+            let (mut requests, path) = match upload_requests(file, claimed)? {
                 Some((token, requests)) => (requests, format!("upload:{token}")),
                 None => (Vec::new(), file.clone()),
             };
@@ -2146,6 +2178,7 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
             limit: Some(*limit),
             user: for_user.clone(),
         })],
+        Cmd::Blob { cmd: BlobCmd::Get { hash, .. } } => vec![Request::BlobGet(BlobGetParams { hash: hash.clone(), offset: 0 })],
         Cmd::Jam { cmd } => vec![match cmd {
             None => Request::ReplicaStatus(e),
             Some(JamCmd::Join { authority, force, authority_token }) => Request::ReplicaJoin(ReplicaJoinParams {
@@ -2155,7 +2188,7 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
             }),
             Some(JamCmd::Leave) => Request::ReplicaLeave(e),
             Some(JamCmd::Resync) => Request::ReplicaResync(e),
-            Some(JamCmd::Hold { off }) => Request::ReplicaHold(ReplicaHoldParams { on: !*off }),
+            Some(JamCmd::Hold { off, up }) => Request::ReplicaHold(ReplicaHoldParams { on: !*off, up_only: *up }),
             Some(JamCmd::Follow { since, epoch }) => {
                 Request::ReplicaFollow(ReplicaFollowParams { epoch: epoch.clone(), since: *since })
             }
@@ -2795,6 +2828,10 @@ fn print_jam(i: &ReplicaInfo) {
         println!("pending {}  resyncs {}{}", i.pending, i.resyncs, if i.held { "  (link held)" } else { "" });
         // Edits shown here first (RFC 0014 phase 4).
         println!("shown first {} ({} in flight)  rolled back {}", i.predicted, i.overlay, i.rollbacks);
+        if i.blobs_wanted > 0 {
+            // Samples on their way (RFC 0014 phase 5).
+            println!("fetching {} sample(s)", i.blobs_wanted);
+        }
     }
     println!("delay {} ms", i.delay_ms);
 }
@@ -2939,7 +2976,12 @@ fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
                     String::new()
                 };
                 let from = p.origin.as_ref().map(|o| format!("  (cut from {} {} - {})", o.path, fmt_time(o.start), fmt_time(o.end))).unwrap_or_default();
-                println!("{} pad {:<2} {:<24} {:.2}s{region}{from}", info.instrument, p.pad, p.name, p.seconds);
+                let state = match (&p.unavailable, p.downloading) {
+                    (Some(why), _) => format!("  UNAVAILABLE here: {why}"),
+                    (None, true) => "  downloading".to_string(),
+                    _ => String::new(),
+                };
+                println!("{} pad {:<2} {:<24} {:.2}s{region}{from}{state}", info.instrument, p.pad, p.name, p.seconds);
             }
         }
         Cmd::Sample { cmd: SampleCmd::Info { .. } } => {
@@ -2965,6 +3007,9 @@ fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
         Cmd::Sample { cmd: SampleCmd::Upload { .. } } => {
             let r: SampleUploadResult = serde_json::from_value(last)?;
             println!("{} ({} bytes)", r.path.unwrap_or_default(), r.received);
+            if let Some(h) = r.hash {
+                println!("sha256 {h}");
+            }
         }
         Cmd::Mod { cmd: None } => {
             let s: Snapshot = serde_json::from_value(last)?;
@@ -3533,6 +3578,37 @@ async fn run_group(cli: &Cli, client: &mut Client, reqs: &[Request]) -> Result<(
     Ok(())
 }
 
+/// `4s blob get`: every chunk of a blob, checked against its SHA-256.
+async fn blob_get(client: &mut Client, hash: &str, out: Option<&str>, json: bool) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        let r = client.call(&Request::BlobGet(BlobGetParams { hash: hash.to_string(), offset: bytes.len() as u64 })).await?;
+        let chunk: BlobChunk = serde_json::from_value(r)?;
+        let data = base64_decode(&chunk.data).map_err(|e| anyhow!(e))?;
+        if chunk.offset != bytes.len() as u64 || (data.is_empty() && (bytes.len() as u64) < chunk.size) {
+            bail!("blob.get: a chunk out of place");
+        }
+        bytes.extend_from_slice(&data);
+        if bytes.len() as u64 >= chunk.size {
+            break;
+        }
+    }
+    let got: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if got != hash {
+        bail!("the bytes hash to {got}, not {hash}");
+    }
+    if let Some(out) = out {
+        std::fs::write(out, &bytes).map_err(|e| anyhow!("write {out}: {e}"))?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "hash": hash, "size": bytes.len(), "out": out }))?);
+    } else {
+        println!("{hash}  {} bytes{}", bytes.len(), out.map(|o| format!("  -> {o}")).unwrap_or_default());
+    }
+    Ok(())
+}
+
 async fn run(cli: Cli) -> Result<()> {
     if let Cmd::Methods = cli.cmd {
         for (m, doc) in METHOD_DOCS {
@@ -3588,6 +3664,9 @@ async fn run(cli: Cli) -> Result<()> {
 
     if let Cmd::Group { .. } = &cli.cmd {
         return run_group(&cli, &mut client, &reqs).await;
+    }
+    if let Cmd::Blob { cmd: BlobCmd::Get { hash, out } } = &cli.cmd {
+        return blob_get(&mut client, hash, out.as_deref(), cli.json).await;
     }
 
     let mut results = Vec::new();
@@ -3648,7 +3727,7 @@ mod tests {
             "batch []", "record", "record --off",
             "metronome on", "render --record --input 0.5:C2",
             "midi models", "midi layout mpk --apply",
-            "jam", "jam join ws://127.0.0.1:4440", "jam leave", "jam resync", "jam hold", "jam follow --since 3",
+            "jam", "jam join ws://127.0.0.1:4440", "jam leave", "jam resync", "jam hold", "blob get 00", "jam follow --since 3",
             "jam submit op1 state.get", "jam ping", "peers", "clock", "jam delay 40ms", "perf C3 --at 1.5", "perf 0.3 --param synth.cutoff",
         ];
         let mut covered: BTreeSet<&str> = commands.iter().flat_map(|c| methods_for(c)).collect();

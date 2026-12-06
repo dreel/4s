@@ -5,6 +5,8 @@ export * from "./AudioStatus";
 export * from "./BatchParams";
 export * from "./BatchResult";
 export * from "./BeatGrid";
+export * from "./BlobChunk";
+export * from "./BlobGetParams";
 export * from "./CcMap";
 export * from "./CcMode";
 export * from "./Change";

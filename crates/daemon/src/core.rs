@@ -9,11 +9,13 @@
 //! rebuilt from the graph whenever it changes. Seats and MIDI input routing
 //! live in `seats.rs`.
 
+mod blobs;
 mod clips;
 mod devices;
 mod grid;
 mod lanes;
 mod perf;
+pub use blobs::{DEFAULT_BLOB_CACHE_MB, mb};
 pub use perf::Up;
 pub(crate) mod record;
 pub(crate) mod replica;
@@ -123,6 +125,9 @@ pub struct Core {
     sources: sources::SourceCache,
     /// Uploads (`sample.upload`) in progress or done, by id.
     uploads: HashMap<String, samples::Upload>,
+    /// Sample files by content: a bridge's blob cache, and hashes of files
+    /// (RFC 0014 phase 5).
+    blobs: blobs::Blobs,
     /// The engine holds an audition (`sample.play`), to be handed back.
     previewing: bool,
     /// Counts uploads as they start (the oldest goes first).
@@ -254,6 +259,7 @@ impl Core {
             samples: HashMap::new(),
             sources: sources::SourceCache::new(DEFAULT_SAMPLE_CACHE_MB << 20, audio.sample_rate),
             uploads: HashMap::new(),
+            blobs: blobs::Blobs::new(&data_dir),
             previewing: false,
             upload_clock: 0,
             mod_used: [false; MAX_MODULATORS],
@@ -1868,11 +1874,11 @@ impl Core {
                     continue;
                 }
                 let path = self.resolve_data_path(entry.path());
-                let (start, end, origin) = match entry {
-                    ProjectSample::Path(_) => (None, None, None),
-                    ProjectSample::Region(r) => (r.start, r.end, r.origin.clone()),
+                let (start, end, origin, hash) = match entry {
+                    ProjectSample::Path(_) => (None, None, None, None),
+                    ProjectSample::Region(r) => (r.start, r.end, r.origin.clone(), r.hash.clone()),
                 };
-                match self.cut_sample(&path, start, end, origin) {
+                match self.shared_sample(&path, hash.as_deref(), (start, end), origin) {
                     Ok(s) => self.set_sample_unchecked(id, *pad, Some(s)),
                     Err(e) => warnings.push(format!("{id} pad {pad}: {}", e.message)),
                 }
@@ -2486,7 +2492,7 @@ impl Core {
                     return self.replica_predict(req, origin, client, &user, None);
                 }
                 replica::Route::Refuse(why) => return Err(RpcError::failed(why)),
-                replica::Route::Forward => {
+                replica::Route::Forward | replica::Route::Upload => {
                     return Err(RpcError::failed("this daemon is a bridge in a jam: its authority makes this change"));
                 }
             }
@@ -2917,6 +2923,7 @@ impl Core {
             Request::SamplerGet(_)
             | Request::SamplerLoad(_)
             | Request::SampleUpload(_)
+            | Request::BlobGet(_)
             | Request::SampleInfo(_)
             | Request::SamplePeaks(_)
             | Request::SamplePlay(_)
