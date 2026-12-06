@@ -170,7 +170,7 @@ print(("ok" if k > 0.5 and off < 2 else "OFF") + f", bar line {round(k)} after t
 # latency in it), and the timed changes that reached each bridge late.
 song_zero() {
   py '
-wait(lambda: all(clock(d)["song_zero"] is not None for d in ds), 10)
+wait(lambda: all(clock(d)["song_zero"] is not None for d in ds), 25)
 cs = {d: clock(d) for d in ds}
 z = {d: cs[d]["song_zero"] for d in ds}
 if any(v is None for v in z.values()):
@@ -219,5 +219,19 @@ st = clock("c")["started"]
 print("engine stopped" if st is None else f"engine playing since {st}")
 ' c
 check "stop reaches everyone" "stopped" py 'print("stopped" if wait(lambda: not any(run(d, "state")["transport"]["playing"] for d in ds)) else "playing")' a b c
+
+# A bridge that joins during the authority's count-in starts the rest of
+# it on the count-in's bar lines, and the song together with everyone.
+s c daemon stop --force
+s a tempo 60 # a bar is 4 s
+s a record --count-in 4
+sleep 0.5
+start c --join "$URL" --sim-network 30,1,0
+check "a bridge that joins during a count-in starts the song together" "together" song_zero a c
+check "(it started in the count-in)" "in the count-in" py '
+c = clock("c")
+print("started in the count-in" if c["started_authority"] < c["song_zero"] - 1 else "started with the song (joined too late to test the count-in)", c["started_authority"], c["song_zero"])' c
+s a record --off
+s a stop
 
 echo "all $pass checks passed"
