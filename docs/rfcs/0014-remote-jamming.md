@@ -596,13 +596,19 @@ Clock and transport (`crates/daemon/src/clock.rs`,
   estimate is the offset of the lowest-RTT exchange of the last minute,
   or, once exchanges within 0.5 ms of it span 10 s, a line through them
   (drift). The authority stamps a ping before it takes the core lock.
-  When either session clock moves later at once (its engine's first
-  run, or a stall over 20 ms that the engine catches up on), the older
-  exchanges are put on the clock as it is now: each daemon reports the
-  moves it has made, in all (`ClockInfo.shift`), and the bridge keeps
-  both its own and the authority's with each exchange. Without this, a
-  bridge stalled for 300 ms kept an estimate 300 ms off until its best
-  exchanges aged out (`scripts/e2e-jam-time.sh` stalls one).
+  When either session clock moves at once (its engine's first run, a
+  stall over 20 ms, and the move back earlier when the first callback
+  after a stall ran late), the older exchanges are put on the clock as
+  it is now: each daemon reports the moves it has made, in all
+  (`ClockInfo.shift`) and how many (`moves`), and the bridge keeps both
+  its own and the authority's with each exchange. The authority also
+  sends a `clock_shift` event to its bridges when it moves, so they
+  need not wait for the next exchange; of two shifts from it, the one
+  with more moves is the newer (an answer made before a move can arrive
+  after the event). Without this, a bridge stalled for 300 ms kept an
+  estimate 300 ms off until its best exchanges aged out, and a stalled
+  authority's locate landed 300 ms (later, a few ms) apart on its
+  bridges (`scripts/e2e-jam-time.sh` stalls each).
 - **Scheduled transport.** Once bridges follow, the authority schedules
   its transport on its own engine with timed commands too: play from
   stopped and stop at now + `D`; play while playing, locate while
