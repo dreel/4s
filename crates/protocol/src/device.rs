@@ -235,6 +235,10 @@ pub struct SamplerPad {
     /// (`blob.get`): the pad is silent until it is here.
     #[serde(default)]
     pub downloading: bool,
+    /// On a bridge, why the sample cannot be fetched (over the size
+    /// limit, or it never arrived intact): the pad stays silent.
+    #[serde(default)]
+    pub unavailable: Option<String>,
 }
 
 /// Where a region came from: a file on the engine host and the seconds

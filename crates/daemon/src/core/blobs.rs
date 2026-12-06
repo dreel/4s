@@ -52,6 +52,25 @@ pub(super) struct Blobs {
     /// the hashes to fetch (its link's fetcher).
     pub(super) wanted: BTreeMap<String, String>,
     fetch: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
+    /// Blobs a bridge gave up on, and why (not asked for again while it
+    /// stays in this jam).
+    failed: BTreeMap<String, String>,
+    /// The largest blob kept or fetched, in bytes.
+    max: u64,
+}
+
+/// Why a fetched blob was not taken.
+pub struct BlobError {
+    pub why: String,
+    /// The engine was busy: it is kept, and taken on a later try.
+    pub busy: bool,
+    /// It can never be taken (too large): no more tries.
+    pub last: bool,
+}
+
+/// Bytes as MB for a message (two decimals: limits under 1 MB show).
+pub fn mb(bytes: u64) -> String {
+    format!("{:.2} MB", bytes as f64 / 1024.0 / 1024.0)
 }
 
 impl Blobs {
@@ -62,6 +81,8 @@ impl Blobs {
             memo: HashMap::new(),
             wanted: BTreeMap::new(),
             fetch: None,
+            failed: BTreeMap::new(),
+            max: MAX_UPLOAD_TOTAL_BYTES,
         }
     }
 
@@ -110,8 +131,8 @@ impl Blobs {
     /// play) or this one.
     pub(super) fn insert(&mut self, hash: &str, ext: &str, bytes: &[u8], keep: &BTreeSet<String>) -> Result<PathBuf, String> {
         check_hash(hash).map_err(|e| e.message)?;
-        if bytes.len() as u64 > MAX_UPLOAD_TOTAL_BYTES {
-            return Err(format!("a sample is at most {} MB", MAX_UPLOAD_TOTAL_BYTES / 1024 / 1024));
+        if bytes.len() as u64 > self.max {
+            return Err(format!("{} bytes: over the {} limit", bytes.len(), mb(self.max)));
         }
         let got = sha256_hex(bytes);
         if got != hash {
@@ -167,7 +188,7 @@ impl Blobs {
 
     /// Fetch a blob through the link (once per hash, until it is here).
     pub(super) fn want(&mut self, hash: &str, ext: &str) {
-        if self.wanted.contains_key(hash) {
+        if self.wanted.contains_key(hash) || self.failed.contains_key(hash) {
             return;
         }
         self.wanted.insert(hash.to_string(), ext.to_string());
@@ -183,6 +204,38 @@ impl Core {
         self.blobs.cap = (mb.max(0.0) * 1024.0 * 1024.0) as u64;
     }
 
+    /// The largest blob a bridge fetches (`4sd --blob-max-mb`), at most
+    /// the upload limit.
+    pub fn set_blob_max_mb(&mut self, mb: f64) {
+        self.blobs.max = ((mb.max(0.0) * 1024.0 * 1024.0) as u64).min(MAX_UPLOAD_TOTAL_BYTES);
+    }
+
+    pub fn blob_max(&self) -> u64 {
+        self.blobs.max
+    }
+
+    /// Why a pad's blob will not come, if the bridge gave up on it.
+    pub(super) fn blob_unavailable(&self, hash: Option<&str>) -> Option<String> {
+        hash.and_then(|h| self.blobs.failed.get(h).cloned())
+    }
+
+    /// A bridge gives up on a blob (too large, or it never arrived
+    /// intact): its pads stay silent and say why.
+    pub fn blob_failed(&mut self, hash: &str, why: &str) {
+        tracing::warn!("blob {hash}: {why}; giving up on it");
+        self.blobs.wanted.remove(hash);
+        self.blobs.failed.insert(hash.to_string(), why.to_string());
+        let ids: Vec<String> = self
+            .samples
+            .iter()
+            .filter(|(_, pads)| pads.values().any(|s| s.pending && s.hash.as_deref() == Some(hash)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.sampler_changed(&id, "jam");
+        }
+    }
+
     /// Where a bridge's link sends the hashes to fetch (none: not a
     /// bridge). Blobs wanted already are sent again (a new link).
     pub fn set_blob_fetch(&mut self, tx: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>) {
@@ -193,7 +246,10 @@ impl Core {
                 }
             }
             // Left: nothing is fetched any more (its pads stay silent).
-            None => self.blobs.wanted.clear(),
+            None => {
+                self.blobs.wanted.clear();
+                self.blobs.failed.clear();
+            }
         }
         self.blobs.fetch = tx;
     }
@@ -221,10 +277,11 @@ impl Core {
 
     /// A blob fetched from the authority: kept (if it hashes right), and
     /// the pads waiting for it get it.
-    pub fn blob_arrived(&mut self, hash: &str, bytes: &[u8]) -> Result<(), String> {
+    pub fn blob_arrived(&mut self, hash: &str, bytes: &[u8]) -> Result<(), BlobError> {
         let Some(ext) = self.blobs.wanted.get(hash).cloned() else { return Ok(()) };
         let keep = self.played_hashes();
-        let file = self.blobs.insert(hash, &ext, bytes, &keep)?;
+        let last = bytes.len() as u64 > self.blobs.max;
+        let file = self.blobs.insert(hash, &ext, bytes, &keep).map_err(|why| BlobError { why, busy: false, last })?;
         tracing::info!("blob {hash} arrived ({} bytes)", bytes.len());
         let waiting: Vec<(String, u32)> = self
             .samples
@@ -236,7 +293,7 @@ impl Core {
             let (shown, region, origin) = (s.path.clone(), s.region(), s.origin.clone());
             if self.in_flight >= RETURN_CAPACITY || self.ensure_room(1).is_err() {
                 // Still wanted: the fetcher tries again, from the cache.
-                return Err(format!("kept, but the engine is busy; pad {id}.{pad} waits"));
+                return Err(BlobError { why: format!("kept, but the engine is busy; pad {id}.{pad} waits"), busy: true, last: false });
             }
             match self.cut_sample(&file, region.0, region.1, origin) {
                 Ok(mut cut) => {

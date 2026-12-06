@@ -43,4 +43,9 @@ hash: string | null,
  * On a bridge, the sample is still on its way from the authority
  * (`blob.get`): the pad is silent until it is here.
  */
-downloading: boolean, };
+downloading: boolean, 
+/**
+ * On a bridge, why the sample cannot be fetched (over the size
+ * limit, or it never arrived intact): the pad stays silent.
+ */
+unavailable: string | null, };
