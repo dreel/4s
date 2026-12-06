@@ -1101,7 +1101,8 @@ impl Engine {
                     // one was it: it fires again now, from `tick`, as the
                     // same tick of the grid (its notes this much late).
                     let prev = self.next_tick_at - self.tick_len;
-                    let fired = self.tick_len > 0.0 && self.tick > 0 && (self.pos as f64 - prev) < self.tick_len / 2.0;
+                    // (Not a count-in tick: the song has not played one.)
+                    let fired = self.tick_len > 0.0 && self.tick > self.count_in && (self.pos as f64 - prev) < self.tick_len / 2.0;
                     self.song_pos = tick as u64;
                     if fired {
                         self.next_tick_at = prev;

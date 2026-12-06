@@ -375,6 +375,16 @@ impl Core {
 
     /// Forget the authority's clock (leaving a jam, or another authority).
     pub(super) fn clock_reset(&mut self) {
+        // A bridge's beat clock is on the authority's clock: put it on this
+        // one while the offset is known (one that leaves goes on with it;
+        // the engine's later anchors are newer than it). With no estimate,
+        // the engine's next anchor sets it.
+        if self.replica.role == Role::Bridge {
+            match self.clock_offset() {
+                Some(offset) => self.timing.grid.from -= offset,
+                None => self.timing.grid.from = 0.0,
+            }
+        }
         self.timing.sync.clear();
         self.timing.beat0 = None;
         self.timing.phase = None;

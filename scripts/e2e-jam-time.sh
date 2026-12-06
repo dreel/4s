@@ -12,13 +12,13 @@ cargo build -q -p fours-daemon -p fours-cli
 BIN=target/debug/4s
 TMP=$(mktemp -d)
 unset FOURS_URL FOURS_DATA_DIR FOURS_TOKEN FOURS_JOIN_TOKEN
-who() { case $1 in a) echo ann ;; b) echo bob ;; c) echo cat ;; esac; }
+who() { case $1 in a) echo ann ;; b) echo bob ;; c) echo cat ;; d) echo dan ;; esac; }
 on() { # on <a|b|c> <4s args...>
   local d=$1; shift
   FOURS_DATA_DIR="$TMP/$d" FOURS_USER="$(who "$d")" "$BIN" "$@"
 }
 s() { on "$@" >/dev/null; }
-trap 'for d in a b c; do on $d daemon stop --force >/dev/null 2>&1 || true; done; rm -rf "$TMP"' EXIT
+trap 'for d in a b c d; do on $d daemon stop --force >/dev/null 2>&1 || true; done; rm -rf "$TMP"' EXIT
 pass=0
 check() { # check <description> <expected substring> <command...>
   local desc=$1 want=$2; shift 2
@@ -37,7 +37,7 @@ py() { # py <script> <daemons...>: `clock(d)`, `jam(d)`, `wall(d)`, `wait(pred)`
   python3 - "$BIN" "$TMP" "$@" <<EOF
 import json, os, subprocess, sys, time
 bin, tmp, *ds = sys.argv[1:]
-who = {"a": "ann", "b": "bob", "c": "cat"}
+who = {"a": "ann", "b": "bob", "c": "cat", "d": "dan"}
 def run(d, *args):
     env = dict(os.environ, FOURS_DATA_DIR=f"{tmp}/{d}", FOURS_USER=who[d])
     return json.loads(subprocess.check_output([bin, "--json", *args], env=env))
@@ -174,9 +174,9 @@ cs = {d: clock(d) for d in ds}
 z = {d: cs[d]["song_zero"] for d in ds}
 if any(v is None for v in z.values()):
     print("apart: no song position yet on", [d for d in ds if z[d] is None]); sys.exit()
-spread = max(abs(z[d] - z["a"]) for d in ds) * 1000
+spread = max(abs(z[d] - z[ds[0]]) for d in ds) * 1000
 late = ", ".join("%s %d" % (d, cs[d]["late_changes"]) for d in ds[1:])
-print(("together" if spread < float(os.environ["TOL"]) else "apart") + f" within {spread:.3f} ms", {d: round((z[d] - z["a"]) * 1000, 3) for d in ds}, f"(late changes: {late})")
+print(("together" if spread < float(os.environ["TOL"]) else "apart") + f" within {spread:.3f} ms", {d: round((z[d] - z[ds[0]]) * 1000, 3) for d in ds}, f"(late changes: {late})")
 ' "$@"
 }
 s a locate 3
@@ -250,5 +250,22 @@ check "after the authority restarts, each bridge estimates its new clock within 
 SINCE=$(last_start) s a play
 check "and play starts together again" "same within" same_start a b c
 s a stop
+
+# A bridge that leaves while playing goes on with the beat it had, now on
+# its own clock: dan (younger than the authority, so on another clock)
+# leaves ann's jam, and cat, joining dan, lands with him.
+start d --join "$URL"
+py 'wait(lambda: clock("d")["exchanges"] >= 8, 30)' d
+s a play
+py 'wait(lambda: clock("d")["started"] is not None, 10); time.sleep(2)' d
+s d jam leave
+DURL=$(python3 -c "import json; print(json.load(open('$TMP/d/4sd.json'))['url'])")
+s c daemon stop --force
+start c --join "$DURL"
+py 'wait(lambda: clock("c")["started"] is not None, 20); time.sleep(3)' c
+TOL=2 check "a bridge that left while playing: one that joins it lands with it" "together" song_zero d c
+check "and keeps its beat" "all ok" in_phase c
+s a stop
+s d stop
 
 echo "all $pass checks passed"
