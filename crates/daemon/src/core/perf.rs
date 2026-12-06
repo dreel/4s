@@ -718,7 +718,11 @@ impl Core {
         let (Some(t), Some(path), Some(value)) = (ev.t, ev.data.path.clone(), ev.data.value) else {
             return None;
         };
-        if !t.is_finite() || !value.is_finite() || path == "transport.tempo" {
+        if !t.is_finite()
+            || !value.is_finite()
+            || path == "transport.tempo"
+            || (t - self.authority_now()).abs() > STAMP_RANGE
+        {
             return None;
         }
         let id = self.param_id(&path).ok()?;

@@ -157,11 +157,27 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   make them performance. A bridge still refuses MIDI that edits, so its
   CCs and controller knobs are not gestures yet (only `4s perf --param`
   is). A bridge player's move is recorded into the authority's take when
-  it is applied there (at `t + D`), not at its stamp. When two players
-  turn one knob, each bridge keeps its own player's values until the op
-  settles it. A gesture's op goes when any knob is still: it carries the
-  other knobs' current values too (the bridges keep those out while
-  values are due for them).
+  it is applied there (at `t + D`), not at its stamp. A gesture's op goes
+  when any knob is still: it carries the other knobs' current values and
+  other users' held-back edits too, labelled `param.set` by the last
+  gesture's user (the bridges keep knobs out while values are due for
+  them). The authority's CC and controller-knob gesture path (through
+  `4s midi input`) has no e2e check.
+- (2026-12-05, PR C review) jam knob moves, consistency: (1) a bridge
+  keeps its own player's knob out of ops for `2 D` + 0.75 s after a move,
+  which usually covers the gesture's own op too, so when two players turn
+  one knob that bridge stays different until a hash check resyncs it
+  (lift the hold when the gesture's op arrives). (2) An unrelated edit
+  during a gesture carries the knob's current value; a bridge with values
+  still due for it keeps the key out and stores its hash for that seq
+  with the older value, and if no newer entry follows (`replica_flush`
+  sends only past the last op), the next hash check forces a snapshot
+  (hash with the op's values for kept keys, or hold every op while a
+  gesture is open). (3) The engine's `SetParam` is queued before the
+  authority applies a bridge's move as its `param.set`; if that is
+  refused (seat permissions), or `perf_reset` drops values still due,
+  the engine keeps a value the state does not have (send the state's
+  value again).
 - (2026-12-05, #73 review) jam held notes: a deferred note-off (a lost
   bridge's, a stale one's after a catch-up, or on leaving; scheduled
   `D` + 2 ms ahead so it follows a queued note-on) can cut another

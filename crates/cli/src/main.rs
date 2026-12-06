@@ -203,7 +203,7 @@ enum Cmd {
         /// A note, or with `--param` the value.
         #[arg(allow_hyphen_values = true)]
         note: String,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["off", "instrument", "velocity"])]
         param: Option<String>,
         #[arg(long)]
         off: bool,
