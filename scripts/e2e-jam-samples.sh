@@ -261,9 +261,10 @@ def p3():
         return pad("e", 3)
     except ValueError:
         return None
-until(lambda: (p3() or {}).get("unavailable"), 30)
+here = lambda n: (lambda p: p and not p["downloading"] and not p["unavailable"])(pad("e", n))
+until(lambda: (p3() or {}).get("unavailable") and here(1) and here(2), 30)
 p = pad("e", 3)
-ok12 = all(pad("e", n) and not pad("e", n)["downloading"] and not pad("e", n)["unavailable"] for n in (1, 2))
+ok12 = here(1) and here(2)
 print("pad 3 %s (%s), %s; pads 1 and 2 %s" % ("unavailable" if p["unavailable"] else "AVAILABLE", (p["unavailable"] or "").split(": ")[-1], "downloading" if p["downloading"] else "not downloading", "playing" if ok12 else "NOT PLAYING"))
 EOF
 check "a sample loaded after it (pad 4) still arrives" "pad 4 playing on eve" py <<'EOF'
