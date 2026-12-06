@@ -167,7 +167,9 @@ impl ClockSync {
         if x.rtt() < 0.0 {
             return;
         }
-        self.remote = shifts.remote;
+        // Shifts only grow: an answer made before a move can arrive after
+        // the event that told of it.
+        self.remote = self.remote.max(shifts.remote);
         self.samples.push_back((x, shifts));
         while self.samples.front().is_some_and(|(s, at)| x.received - (s.received - (shifts.local - at.local)) > KEEP_SECS) {
             self.samples.pop_front();
@@ -181,7 +183,7 @@ impl ClockSync {
 
     /// The authority's shift now (it told us between exchanges).
     pub fn set_remote(&mut self, shift: f64) {
-        self.remote = shift;
+        self.remote = self.remote.max(shift);
     }
 
     pub fn len(&self) -> usize {
