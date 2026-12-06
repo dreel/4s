@@ -377,7 +377,7 @@ fn follow(
     let r = r?;
     let (rx, _) = c.subscribe();
     drop(c);
-    let types = vec!["replica_op".to_string(), "replica_hash".to_string()];
+    let types = vec!["replica_op".to_string(), "replica_hash".to_string(), "clock_shift".to_string()];
     conn.subscription = Some(forward_events(rx, Some(types), tx));
     if r.snapshot.is_some() {
         tracing::info!("bridge {} follows from a snapshot at {}", conn.name, r.seq);
