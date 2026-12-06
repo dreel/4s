@@ -246,6 +246,16 @@ pub struct ClockInfo {
     pub last_param: Option<PerfPlayed>,
     /// The notes held here for players (keys down), by user and device.
     pub held: Vec<HeldNote>,
+    /// Where the song is, as the time it was (or would have been) at tick
+    /// 0 at the tempo now, on the authority's clock: from the engine's
+    /// last step report, exact (none while stopped). Equal on every
+    /// replica playing in step.
+    #[serde(default)]
+    pub song_zero: Option<f64>,
+    /// Timed transport changes (a restart, a locate, a stop) that reached
+    /// this bridge after their time: it jumped onto the beat instead.
+    #[serde(default)]
+    pub late_changes: u32,
 }
 
 /// When a performance event from another replica played here.

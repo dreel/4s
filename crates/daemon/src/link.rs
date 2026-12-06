@@ -28,6 +28,8 @@ use tokio_tungstenite::tungstenite::Message;
 const ORIGIN: &str = "jam";
 /// How long a client waits for the authority to answer and for the op.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
+/// How long `jam leave` waits for the link to close its connection.
+const LEAVE_WAIT: Duration = Duration::from_secs(2);
 const PING_EVERY: Duration = Duration::from_secs(2);
 /// Clock exchanges before following (so a snapshot can be placed on the
 /// authority's clock), then one a second for a while, then every few.
@@ -43,6 +45,9 @@ enum Ctl {
     /// Any other request on the link's own connection (`session.peers`).
     Call(Value, Reply<Value>),
     Resync,
+    /// `jam leave`: close the connection (the authority sees it go before
+    /// the leave answers), then end.
+    Leave,
 }
 
 #[derive(Default)]
@@ -170,11 +175,16 @@ impl Jam {
     }
 
     /// `replica.leave`: back to an authority of its own, keeping the state.
-    pub fn leave(&self, core: &Shared) -> Result<ReplicaInfo, RpcError> {
-        let Some(link) = self.link.lock().unwrap().take() else {
+    pub async fn leave(&self, core: &Shared) -> Result<ReplicaInfo, RpcError> {
+        let Some(mut link) = self.link.lock().unwrap().take() else {
             return Err(RpcError::failed("not in a jam: this daemon is its own authority"));
         };
-        link.task.abort();
+        // The link closes its connection and ends; if it does not in time,
+        // it is stopped.
+        let _ = link.ctl.send(Ctl::Leave);
+        if tokio::time::timeout(LEAVE_WAIT, &mut link.task).await.is_err() {
+            link.task.abort();
+        }
         core.lock().unwrap().replica_become_authority();
         tracing::info!("left the jam at {}", link.url);
         Ok(self.status(core))
@@ -386,6 +396,7 @@ async fn run(
                         let _ = reply.send(Err(RpcError::failed("the jam's authority is not connected")));
                     }
                     Some(Ctl::Resync) => core.lock().unwrap().replica_forget(),
+                    Some(Ctl::Leave) => return,
                 },
                 // Played while down: too late for anyone else. (Note-offs
                 // too: the authority ended this bridge's players' notes
@@ -485,10 +496,12 @@ type Incoming = Result<Message, tokio_tungstenite::tungstenite::Error>;
 fn wire(
     ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     sim: Option<SimNet>,
-) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<Incoming>, Tasks) {
+) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<Incoming>, oneshot::Receiver<()>, Tasks) {
     let (mut sink, mut source) = ws.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let (in_tx, in_rx) = mpsc::unbounded_channel::<Incoming>();
+    // Fired once the socket is closed (everything sent before is out).
+    let (closed_tx, closed) = oneshot::channel();
     let writer = tokio::spawn(async move {
         let (mut dice, mut last) = (Dice::new(), tokio::time::Instant::now());
         // Stamped when sent, then held for the network's delay.
@@ -501,6 +514,7 @@ fn wire(
                 }
             }
             let _ = sink.close().await;
+            let _ = closed_tx.send(());
         });
         while let Some(text) = out_rx.recv().await {
             let at = arrival(sim, &mut dice, &mut last);
@@ -533,7 +547,7 @@ fn wire(
         drop(delayed_tx);
         let _ = deliver.await;
     });
-    (out_tx, in_rx, Tasks(vec![writer, reader]))
+    (out_tx, in_rx, closed, Tasks(vec![writer, reader]))
 }
 
 impl Session<'_> {
@@ -549,7 +563,7 @@ impl Session<'_> {
             .await
             .map_err(|_| "connect timed out".to_string())?
             .map_err(|e| format!("connect: {e}"))?;
-        let (sink, mut source, _tasks) = wire(ws, self.sim);
+        let (sink, mut source, mut closed, _tasks) = wire(ws, self.sim);
         let mut ob = Outbox::default();
         let (user, clock) = {
             let c = self.core.lock().unwrap();
@@ -739,8 +753,10 @@ impl Session<'_> {
                     }
                 }
                 c = ctl.recv() => match c {
-                    None => {
+                    None | Some(Ctl::Leave) => {
+                        // The socket closes once what was sent is out.
                         drop(sink);
+                        let _ = tokio::time::timeout(LEAVE_WAIT, &mut closed).await;
                         return Ok(());
                     }
                     Some(Ctl::Submit(p, reply)) => {
