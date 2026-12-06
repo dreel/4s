@@ -179,6 +179,11 @@ impl ClockSync {
         self.remote = 0.0;
     }
 
+    /// The authority's shift now (it told us between exchanges).
+    pub fn set_remote(&mut self, shift: f64) {
+        self.remote = shift;
+    }
+
     pub fn len(&self) -> usize {
         self.samples.len()
     }
