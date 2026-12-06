@@ -111,6 +111,18 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Follow-ups
 
+- (2026-12-06, #73 gate review, left for later) (1) `NoteFrom` is its
+  own command: a timed one drained before its `NoteOn` arrives stamps
+  the next untimed note (the app's) with the other player's time, and
+  `last_perf` matches it; carry `from` on `NoteOn` / `NoteOff`. (2) On a
+  bridge with no clock estimate yet, `4s perf --at t` takes `t` as local
+  and the link adds the offset again; refuse `--at` there until it has
+  one. (3) The authority trusts the `user` and `device` a bridge sends,
+  so a bridge can end another player's held notes; check them against
+  the bridge's users. (4) After a link drops and comes back, keys the
+  bridge still holds are not sent again (the authority released them),
+  so they stay silent elsewhere until released. (5) `docs/api-parity.md`
+  does not list `perf.event` / `4s perf` or the other jam methods.
 - (2026-12-06, #72 gate review, left for later) (1) A locate that lands
   within half a tick after a tick fired replays that tick from the new
   position, solo too (`engine.rs`, locate refire); say so in
