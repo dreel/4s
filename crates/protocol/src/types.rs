@@ -1063,6 +1063,11 @@ pub enum Event {
     /// while bridges follow it; a bridge that had another hash at that seq
     /// follows again for a snapshot.
     ReplicaHash { seq: u64, hash: String },
+    /// The authority's session clock moved later at once (a stall, a
+    /// machine that slept): its `shift` in all, so its bridges put their
+    /// clock exchanges on its clock as it is now without waiting for the
+    /// next one.
+    ClockShift { shift: f64 },
     /// This subscriber fell behind and missed events; refetch `state.get`.
     Lagged { missed: u32 },
 }
@@ -1097,6 +1102,7 @@ impl Event {
             Event::Reset => "reset",
             Event::ReplicaOp { .. } => "replica_op",
             Event::ReplicaHash { .. } => "replica_hash",
+            Event::ClockShift { .. } => "clock_shift",
             Event::Lagged { .. } => "lagged",
         }
     }

@@ -1204,6 +1204,24 @@
             "type": "object"
           },
           {
+            "description": "The authority's session clock moved later at once (a stall, a\nmachine that slept): its `shift` in all, so its bridges put their\nclock exchanges on its clock as it is now without waiting for the\nnext one.",
+            "properties": {
+              "shift": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": {
+                "const": "clock_shift",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "shift"
+            ],
+            "type": "object"
+          },
+          {
             "description": "This subscriber fell behind and missed events; refetch `state.get`.",
             "properties": {
               "missed": {

@@ -354,6 +354,18 @@ impl Core {
         self.timing.sync.add(x, shifts);
     }
 
+    /// An authority: its clock moved at once; its bridges hear of it.
+    pub fn clock_shifted(&mut self, shift: f64) {
+        if self.replica.role == Role::Authority {
+            self.emit("engine", Event::ClockShift { shift });
+        }
+    }
+
+    /// A bridge: the authority's clock moved at once (`Event::ClockShift`).
+    pub fn clock_remote_shift(&mut self, shift: f64) {
+        self.timing.sync.set_remote(shift);
+    }
+
     /// Forget the authority's clock (leaving a jam, or another authority).
     pub(super) fn clock_reset(&mut self) {
         self.timing.sync.clear();
