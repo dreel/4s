@@ -126,12 +126,11 @@ kicks = [t for t in r["triggers"] if t.get("voice") == "kick"]
 print("%d kicks with %d in flight" % (len(kicks), flight))
 EOF
 check "a toggle goes up as the set bob saw" '"level":1,"step":5,"voice":"kick"' py <<'EOF'
-bobs = lambda: len([e for e in js("a", "journal", "--limit", "1000")["entries"] if e["user"] == "bob"])
-n = bobs()
+# Waits for the toggle's own entry: bob's edits before it may still be
+# arriving, so the authority's latest entry from bob need not be this one.
 run("b", "pattern", "toggle", "kick", "6")
-until(lambda: bobs() > n)
-mine = [l for l in run("a", "journal").splitlines() if " bob " in l]
-print(mine[-1])
+toggle = lambda: next((l for l in run("a", "journal", "--limit", "200").splitlines() if " bob " in l and '"step":5' in l), None)
+print(until(toggle) or "not on the authority: %s" % [l for l in run("a", "journal").splitlines() if " bob " in l])
 EOF
 
 # ---- structure waits for the authority --------------------------------------
