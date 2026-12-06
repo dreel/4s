@@ -2183,6 +2183,16 @@ pub(crate) mod tests {
             let t = tick_at(&mut e, at);
             assert!((t - at as f64 / 250.0).abs() < 1e-6, "played at sample {at} ({} handed out): tick {t}", out);
         }
+        // An unstamped note (`4s key`, the app's keys) is played at the
+        // frames handed out, as before stamps were taken exactly.
+        let mut got = None;
+        let _ = e.apply(Command::NoteOn { slot: 0, note: 38, velocity: 0.7, gate: false }, &mut |f| {
+            if let Feedback::Live { tick, .. } = f {
+                got = tick;
+            }
+        });
+        let t = got.expect("a tick");
+        assert!((t - out as f64 / 250.0).abs() < 1e-6, "unstamped, {out} handed out: tick {t}");
     }
 
     /// The transport plays placements from the locate point: a kick clip in
