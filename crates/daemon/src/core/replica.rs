@@ -734,7 +734,12 @@ impl Core {
         if op.seq <= self.replica.seq {
             return true;
         }
-        if op.prev != self.replica.seq || op.resync {
+        if op.resync {
+            // A new project: a preview of the old one ends (RFC 0015).
+            self.preview_drop(origin);
+            return false;
+        }
+        if op.prev != self.replica.seq {
             return false;
         }
         let before = self.doc();
@@ -787,7 +792,7 @@ impl Core {
             for (k, v) in &previewed {
                 self.preview_shared(k, v, Some(&op.user));
             }
-            self.preview_emit_pub(origin);
+            self.preview_emit(origin);
         }
         match self.apply_sets(&sets, origin) {
             Ok(skipped) if !skipped.is_empty() => tracing::warn!("jam op {}: could not set {}", op.seq, skipped.join(", ")),

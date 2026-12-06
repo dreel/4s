@@ -254,10 +254,18 @@ send).
 - A bridge that gets a new snapshot (a resync) re-flags its conflicts
   against it and shows the held values again. A preview is not kept
   across a daemon restart.
+- A new, loaded, or imported project, here or at the authority (a
+  bridge sees it as a resync op), ends a preview with nothing put back
+  or sent: what was held belonged to the old project.
+- A held `clip:` key whose clip someone else removed is flagged as a
+  conflict and not made again here; sending it is refused.
+- `preview.cancel` is refused while a bridge's send is on its way.
+- The in-app assistant may read a preview (`preview.status`) but not
+  start, send, or cancel one (`ui/assistant/schema.cjs`).
 - A send refused at the authority keeps the preview. While a bridge's
   send is on its way, new edits are refused rather than held, because
   they would be dropped when it ends.
-- Tests: `scripts/e2e-preview.sh` (36 checks, solo and in a jam) and
+- Tests: `scripts/e2e-preview.sh` (40 checks, solo and in a jam) and
   `ui/e2e/preview.spec.ts` (`ui/test-results/preview.png` shows the
   banner with a conflicted knob).
 

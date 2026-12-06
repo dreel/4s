@@ -75,11 +75,7 @@ impl Core {
         }
     }
 
-    pub(super) fn preview_emit_pub(&mut self, origin: &str) {
-        self.preview_emit(origin);
-    }
-
-    fn preview_emit(&mut self, origin: &str) {
+    pub(super) fn preview_emit(&mut self, origin: &str) {
         let info = self.preview_info();
         self.emit(origin, Event::Preview { info });
     }
@@ -157,6 +153,25 @@ impl Core {
         self.preview = Some(Preview { since: unix_time(), user: user.to_string(), ..Default::default() });
         self.preview_emit(origin);
         Ok(self.preview_info())
+    }
+
+    /// `preview.cancel`: not while a bridge's send is on its way (it may
+    /// already be in).
+    pub(super) fn preview_cancel(&mut self, origin: &str) -> Result<PreviewInfo, RpcError> {
+        if self.preview.as_ref().is_some_and(|p| p.sending) {
+            return Err(RpcError::failed("a send of this preview is on its way: it cannot be cancelled now"));
+        }
+        self.preview_end(origin)
+    }
+
+    /// The project was replaced (a new, loaded, or imported project, here
+    /// or at the authority): what was held belonged to the old one, so the
+    /// preview ends with nothing put back or sent.
+    pub(super) fn preview_drop(&mut self, origin: &str) {
+        if self.preview.take().is_some() {
+            tracing::info!("preview: ended, the project was replaced");
+            self.preview_emit(origin);
+        }
     }
 
     /// End preview, showing the shared value of every held key: a cancel,
@@ -388,7 +403,11 @@ impl Core {
             let Some(mine) = p.held.get(&c.key).cloned() else { continue };
             c.before = p.base.get(&c.key).cloned().unwrap_or(Value::Null);
             p.base.insert(c.key.clone(), c.after.clone());
-            if c.after == mine {
+            if c.after.is_null() && c.key.starts_with("clip:") {
+                // Its clip was removed: flagged, not made again here (a
+                // send of it is refused, a cancel leaves it gone).
+                p.conflicts.insert(c.key.clone(), Some(by.to_string()));
+            } else if c.after == mine {
                 // They set it to the held value: nothing held there now.
                 p.held.remove(&c.key);
                 p.base.remove(&c.key);

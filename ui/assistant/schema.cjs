@@ -52,7 +52,9 @@ const REFUSED_PREFIXES = ["session.", "events.", "daemon.", "project.", "history
  * assistant: they hand out the whole session, write files on the engine
  * host, or render to a path (the `listen` tool will render to a temporary
  * file instead, RFC 0013 phase B). */
-const REFUSED = ["journal.export", "sample.upload", "render.offline"];
+// Preview mode (RFC 0015) is the player's: the assistant may read it
+// (`preview.status`) but not start, send, or drop it.
+const REFUSED = ["journal.export", "sample.upload", "render.offline", "preview.begin", "preview.commit", "preview.cancel"];
 
 /**
  * Whether the `rpc` tool may call `method`. The rule (RFC 0013): a method

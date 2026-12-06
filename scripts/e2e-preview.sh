@@ -260,4 +260,22 @@ until(lambda: all(get(d, "mixer.1.volume") == 0.2 for d in "abcd"))
 print("%s everywhere" % get("d", "mixer.1.volume"))
 EOF
 check "and the jam agrees" "agree at seq" agree a b c d
+
+# ---- a new project ends a preview ------------------------------------------
+check "bob's new project ends ann's preview on the authority; nothing of hers is kept" "ann: not previewing, volume as bob's" py <<'EOF'
+run("a", "preview", "on")
+run("a", "set", "mixer.master.volume", "0.33")
+run("b", "project", "new")
+until(lambda: not js("a", "preview")["active"])
+print("ann: %s, volume %s" % ("not previewing" if not js("a", "preview")["active"] else "STILL PREVIEWING", "as bob's" if until(lambda: get("a", "mixer.master.volume") == get("b", "mixer.master.volume") != 0.33) else "%s, bob %s" % (get("a", "mixer.master.volume"), get("b", "mixer.master.volume"))))
+EOF
+check "everyone agrees" "agree at seq" agree a b c d
+check "ann's new project ends bob's preview on his bridge" "bob: not previewing, volume as ann's" py <<'EOF'
+run("b", "preview", "on")
+run("b", "set", "mixer.master.volume", "0.44")
+run("a", "project", "new")
+until(lambda: not js("b", "preview")["active"])
+print("bob: %s, volume %s" % ("not previewing" if not js("b", "preview")["active"] else "STILL PREVIEWING", "as ann's" if until(lambda: get("b", "mixer.master.volume") == get("a", "mixer.master.volume") != 0.44) else "%s, ann %s" % (get("b", "mixer.master.volume"), get("a", "mixer.master.volume"))))
+EOF
+check "and everyone agrees" "agree at seq" agree a b c d
 echo "all $pass checks passed"

@@ -2598,6 +2598,9 @@ impl Core {
         // Taken first, so a segment this request starts begins after it.
         let seq = self.journal.next_seq();
         self.in_request = before.is_some();
+        // A new project: a preview of the old one ends with it (RFC 0015),
+        // or stays if the request fails.
+        let previewed = if fresh { self.preview.take() } else { None };
         let result = match failed {
             Some(e) => Err(e),
             None => self.dispatch(req, origin, client, &user),
@@ -2609,6 +2612,12 @@ impl Core {
         self.preview_absorb(&mut changes, &user, origin);
         if shared {
             self.preview_shared_out();
+        }
+        if let Some(p) = previewed {
+            self.preview = Some(p);
+            if result.is_ok() {
+                self.preview_drop(origin);
+            }
         }
         if fresh && result.is_ok() {
             for u in self.history.clear() {
@@ -2665,10 +2674,14 @@ impl Core {
             return f(self);
         }
         let context = self.journal_context(client);
+        let shared = self.preview_shared_in();
         let before = self.doc();
         let result = f(self);
         let mut changes = journal::diff(&before, &self.doc());
         self.preview_absorb(&mut changes, user, origin);
+        if shared {
+            self.preview_shared_out();
+        }
         let seq = self.journal.next_seq();
         if !changes.is_empty() {
             let was = self.history.summary(user);
@@ -2918,7 +2931,7 @@ impl Core {
             Request::JamDelay(p) => ok(self.set_jam_delay(p.ms)?),
             Request::PreviewBegin(_) => ok(self.preview_begin(user, origin)?),
             Request::PreviewStatus(_) => ok(self.preview_info()),
-            Request::PreviewCancel(_) => ok(self.preview_end(origin)?),
+            Request::PreviewCancel(_) => ok(self.preview_cancel(origin)?),
             // (A bridge's send is the server's: it waits for its op.)
             Request::PreviewCommit(_) => ok(self.preview_commit_here(origin, client, user)?),
             Request::PreviewApply(p) => ok(self.preview_apply(p, origin)?),
