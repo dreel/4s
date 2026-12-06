@@ -126,7 +126,9 @@ send whose instrument was removed meanwhile is refused whole and keeps
 the preview. An authority in preview holds its own edits, a bridge's step toggle
 there acts on the shared step (not the held accent), and a bridge
 that joins then gets the shared state. A new project, made on a bridge
-or the authority, ends a preview anywhere with nothing of it kept. `ui/e2e/preview.spec.ts` drives the
+or the authority, ends a preview anywhere with nothing of it kept, also
+on a bridge whose link was held meanwhile, and so does an authority
+restart. `ui/e2e/preview.spec.ts` drives the
 banner, a held and then conflicted knob, send, and cancel in the app.
 
 No jam check reads inside a timing window: a CI runner is slow and

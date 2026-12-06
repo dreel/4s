@@ -304,4 +304,27 @@ until(lambda: not js("b", "preview")["active"])
 print("bob: %s, volume %s" % ("not previewing" if not js("b", "preview")["active"] else "STILL PREVIEWING", "as ann's" if until(lambda: get("b", "mixer.master.volume") == get("a", "mixer.master.volume") != 0.44) else "%s, ann %s" % (get("b", "mixer.master.volume"), get("a", "mixer.master.volume"))))
 EOF
 check "and everyone agrees" "agree at seq" agree a b c d
+check "a new project while bob's link is held ends his preview once it is back" "bob: not previewing, volume as ann's" py <<'EOF'
+run("b", "preview", "on")
+run("b", "set", "mixer.master.volume", "0.55")
+assert js("b", "jam", "hold")["held"]
+run("a", "set", "mixer.master.volume", "0.66")
+run("a", "project", "new")
+assert not js("b", "jam", "hold", "--off")["held"]
+until(lambda: not js("b", "preview")["active"])
+print("bob: %s, volume %s" % ("not previewing" if not js("b", "preview")["active"] else "STILL PREVIEWING", "as ann's" if until(lambda: get("b", "mixer.master.volume") == get("a", "mixer.master.volume") != 0.55) else "%s, ann %s" % (get("b", "mixer.master.volume"), get("a", "mixer.master.volume"))))
+EOF
+check "and then everyone agrees" "agree at seq" agree a b c d
+# The authority restarts while bob previews: its project may be another
+# (a snapshot from a new epoch), so his preview ends when he follows again.
+s b preview on
+s b set mixer.master.volume 0.12
+PORT=$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['url'].rsplit(':', 1)[1])")
+kill -9 "$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['pid'])")"
+on a daemon start --no-audio --no-midi --listen "127.0.0.1:$PORT" >/dev/null
+check "an authority restarted while bob previews: his preview ends when he follows again" "bob: not previewing, volume as ann's" py <<'EOF'
+until(lambda: not js("b", "preview")["active"], 30)
+print("bob: %s, volume %s" % ("not previewing" if not js("b", "preview")["active"] else "STILL PREVIEWING", "as ann's" if until(lambda: get("b", "mixer.master.volume") == get("a", "mixer.master.volume") != 0.12) else "%s, ann %s" % (get("b", "mixer.master.volume"), get("a", "mixer.master.volume"))))
+EOF
+check "and everyone agrees again" "agree at seq" agree a b c d
 echo "all $pass checks passed"

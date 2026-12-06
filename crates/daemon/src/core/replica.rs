@@ -74,6 +74,11 @@ pub(crate) struct Replica {
     id_prefix: String,
     predicted: u64,
     rollbacks: u32,
+    /// An authority: how many times the project was replaced this epoch
+    /// (a new, loaded, or imported one). A bridge: the epoch and count of
+    /// the project it last loaded (a preview of another ends, RFC 0015).
+    project: u64,
+    loaded: Option<(String, u64)>,
 }
 
 /// An edit a bridge shows before the authority ordered it.
@@ -115,6 +120,8 @@ impl Replica {
             id_prefix: String::new(),
             predicted: 0,
             rollbacks: 0,
+            project: 0,
+            loaded: None,
         }
     }
 }
@@ -287,6 +294,9 @@ impl Core {
         if !fresh && timing.is_none() && changes.iter().all(|c| self.perf_gesture_key(&c.key)) {
             return;
         }
+        if fresh {
+            self.replica.project += 1;
+        }
         let op = ReplicaOp {
             seq: entry.seq,
             prev: self.replica.seq,
@@ -370,6 +380,7 @@ impl Core {
                     locate: self.locate,
                     clock: Some(self.replica_clock()),
                     peers,
+                    generation: self.replica.project,
                 }),
                 hash_of(&now),
             ),
@@ -629,6 +640,14 @@ impl Core {
         }
         let caught = match r.snapshot {
             Some(snap) => {
+                // Another project than the one this bridge had (replaced
+                // while its link was down, or a restarted authority): a
+                // preview of the old one ends with nothing kept.
+                let this = (r.epoch.clone(), snap.generation);
+                if self.replica.loaded.as_ref().is_some_and(|l| *l != this) {
+                    self.preview_drop(origin);
+                }
+                self.replica.loaded = Some(this);
                 self.replica_load(snap, r.seq, &r.hash, origin);
                 self.replica.followed = Some(r.epoch);
                 true

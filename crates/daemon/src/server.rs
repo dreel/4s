@@ -305,39 +305,48 @@ async fn handle_text(
             // Holder key: the connection id alone, which a renaming
             // `session.hello` cannot change.
             let client = format!("conn:{}", conn.id);
-            let route = {
-                let c = core.lock().unwrap();
-                match c.preview_route(&other, &client) {
+            // Decided and, when local, handled under one lock, so a preview
+            // that ends meanwhile cannot route it differently in `handle`.
+            let routed = {
+                let mut c = core.lock().unwrap();
+                let route = match c.preview_route(&other, &client) {
                     // Held here (`Core::handle`), or refused while previewing.
                     PreviewRoute::Hold => Route::Local,
                     PreviewRoute::Refuse(why) => Route::Refuse(why),
                     PreviewRoute::Pass if c.role() == Role::Bridge => c.bridge_route(&other, &client),
                     PreviewRoute::Pass => Route::Local,
+                };
+                match route {
+                    Route::Local => Err(c.handle(other, &conn.name, &client, conn.user.as_deref())),
+                    route => Ok((route, other)),
                 }
             };
-            match route {
-                Route::Local => core.lock().unwrap().handle(other, &conn.name, &client, conn.user.as_deref()),
-                Route::Refuse(why) => Err(RpcError::failed(why)),
-                // Shown here at once, then ordered by the authority.
-                Route::Predict => {
-                    let mut c = core.lock().unwrap();
-                    let user = conn.user.clone().unwrap_or_else(|| c.host_user().to_string());
-                    conn.forwarded = true;
-                    c.replica_predict(other, &conn.name, &client, &user, conn.seat.clone())
-                }
-                Route::Forward => {
-                    // Named, so the authority never takes it for its own host's.
-                    let user = conn.user.clone().unwrap_or_else(|| core.lock().unwrap().host_user().to_string());
-                    conn.forwarded = true;
-                    let request = serde_json::to_value(&other).unwrap();
-                    daemon.jam.forward(request, &client, &conn.name, &user, conn.seat.clone()).await
-                }
-                Route::Upload => {
-                    let Request::SamplerLoad(p) = other else { unreachable!("only a sampler load is uploaded") };
-                    let user = conn.user.clone().unwrap_or_else(|| core.lock().unwrap().host_user().to_string());
-                    conn.forwarded = true;
-                    bridge_sampler_load(core, daemon, p, &client, &conn.name, &user, conn.seat.clone()).await
-                }
+            match routed {
+                Err(done) => done,
+                Ok((route, other)) => match route {
+                    Route::Local => unreachable!("handled above"),
+                    Route::Refuse(why) => Err(RpcError::failed(why)),
+                    // Shown here at once, then ordered by the authority.
+                    Route::Predict => {
+                        let mut c = core.lock().unwrap();
+                        let user = conn.user.clone().unwrap_or_else(|| c.host_user().to_string());
+                        conn.forwarded = true;
+                        c.replica_predict(other, &conn.name, &client, &user, conn.seat.clone())
+                    }
+                    Route::Forward => {
+                        // Named, so the authority never takes it for its own host's.
+                        let user = conn.user.clone().unwrap_or_else(|| core.lock().unwrap().host_user().to_string());
+                        conn.forwarded = true;
+                        let request = serde_json::to_value(&other).unwrap();
+                        daemon.jam.forward(request, &client, &conn.name, &user, conn.seat.clone()).await
+                    }
+                    Route::Upload => {
+                        let Request::SamplerLoad(p) = other else { unreachable!("only a sampler load is uploaded") };
+                        let user = conn.user.clone().unwrap_or_else(|| core.lock().unwrap().host_user().to_string());
+                        conn.forwarded = true;
+                        bridge_sampler_load(core, daemon, p, &client, &conn.name, &user, conn.seat.clone()).await
+                    }
+                },
             }
         }
     };
@@ -367,7 +376,8 @@ async fn bridge_preview_commit(
         Ok(_) => c.preview_end(origin).map(|i| serde_json::to_value(i).unwrap()),
         Err(e) => {
             let _ = c.preview_sending(false);
-            Err(e)
+            // A dropped link or a timeout may come after it went in.
+            Err(RpcError { message: format!("{} (the send may still have reached the authority: check the jam before sending again)", e.message), ..e })
         }
     }
 }

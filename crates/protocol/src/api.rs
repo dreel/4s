@@ -375,6 +375,10 @@ pub struct ReplicaSnapshot {
     pub clock: Option<ReplicaClock>,
     /// The bridges following the authority.
     pub peers: Vec<Peer>,
+    /// How many times the authority's project was replaced this epoch: a
+    /// bridge's preview of an earlier one ends (RFC 0015).
+    #[serde(default)]
+    pub generation: u64,
 }
 
 /// A request a bridge forwards for one of its own clients.
