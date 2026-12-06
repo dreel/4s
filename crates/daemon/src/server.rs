@@ -243,7 +243,7 @@ async fn handle_text(
 
     let result = match req {
         Request::Hello(p) => hello(core, conn, token, p),
-        r if !conn.local && matches!(r.kind(), Method::ReplicaJoin | Method::ReplicaLeave | Method::ReplicaResync) => {
+        r if !conn.local && matches!(r.kind(), Method::ReplicaJoin | Method::ReplicaLeave | Method::ReplicaResync | Method::ReplicaHold) => {
             Err(RpcError::failed("only a client on this machine can change its place in a jam"))
         }
         Request::EventsSubscribe(p) => Ok(subscribe(core, conn, tx, p)),
@@ -272,6 +272,7 @@ async fn handle_text(
         }
         Request::ReplicaLeave(_) => daemon.jam.leave(core).await.map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaResync(_) => daemon.jam.resync(core).map(|i| serde_json::to_value(i).unwrap()),
+        Request::ReplicaHold(p) => daemon.jam.hold(core, p.on).map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaFollow(p) => follow(core, daemon, conn, tx, p),
         Request::ReplicaSubmit(p) => {
             let client = format!("bridge:{}/{}", conn.id, p.client);
@@ -321,6 +322,13 @@ async fn handle_text(
             match route {
                 Route::Local => core.lock().unwrap().handle(other, &conn.name, &client, conn.user.as_deref()),
                 Route::Refuse(why) => Err(RpcError::failed(why)),
+                // Shown here at once, then ordered by the authority.
+                Route::Predict => {
+                    let mut c = core.lock().unwrap();
+                    let user = conn.user.clone().unwrap_or_else(|| c.host_user().to_string());
+                    conn.forwarded = true;
+                    c.replica_predict(other, &conn.name, &client, &user, conn.seat.clone())
+                }
                 Route::Forward => {
                     // Named, so the authority never takes it for its own host's.
                     let user = conn.user.clone().unwrap_or_else(|| core.lock().unwrap().host_user().to_string());

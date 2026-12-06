@@ -61,7 +61,10 @@ start b --join "$URL"
 start c --join "$URL" --sim-network 30,1,0
 py 'print(wait(lambda: all(clock(d)["exchanges"] >= 10 for d in ds[1:]), 30))' a b c >/dev/null
 s a instrument add poly
-py 'print(wait(lambda: all(run(d, "jam")["hash"] == run("a", "jam")["hash"] for d in ds)))' a b c >/dev/null
+# A playout delay well over cat's 31 ms link, so nobody's notes are late
+# on a loaded machine either (where they play, to the sample, is the point).
+s a jam delay 100ms
+py 'print(wait(lambda: all(run(d, "jam")["hash"] == run("a", "jam")["hash"] for d in ds) and all(run(d, "jam")["delay_ms"] == 100 for d in ds)))' a b c >/dev/null
 
 # A note from bob's bridge: on the authority and on cat's bridge, at
 # t + D, on the sample it is due; by the system clock, within 1 ms.
@@ -119,9 +122,9 @@ check "and on cat's bridge" "bob/keys 48" held c
 # which ends it when he lets go; cat's keeps holding it, exactly once.
 s b jam resync
 s c jam resync
-sleep 1
-check "a bridge's own held key survives its resync" "held: bob/keys 48" held b
+WAIT=5 check "a bridge's own held key survives its resync" "held: bob/keys 48" held b
 check "a resync holds the others' notes exactly once" "bob/keys 48 once" py '
+wait(lambda: any(x["note"] == 48 for x in clock("c")["held"]), 5)
 h = [x for x in clock("c")["held"] if x["note"] == 48]
 print("bob/keys 48 " + ("once" if len(h) == 1 else f"{len(h)} times"))' c
 # Resyncs while ann plays: events that overtake the follow answer wait
@@ -132,8 +135,10 @@ for i in 1 2 3 4 5; do
   for n in C4 E4 G4; do s a perf $n --instrument synth --device seq; s a perf $n --off --instrument synth --device seq; done
   wait
 done
-sleep 1
 check "resyncs while ann plays leave cat holding exactly her held key" "ann/pad 50 once, nothing else of hers" py '
+# (Once the last offs have played there: a note held too many stays.)
+mine = lambda: [x for x in clock("c")["held"] if x["user"] == "ann"]
+wait(lambda: [(x["device"], x["note"]) for x in mine()] == [("pad", 50)], 5)
 h = [x for x in clock("c")["held"] if x["user"] == "ann"]
 pad = [x for x in h if x["device"] == "pad" and x["note"] == 50]
 print("ann/pad 50 " + ("once" if len(pad) == 1 else f"{len(pad)} times") + (", nothing else of hers" if len(h) == len(pad) else f", and {h}"))' c
@@ -150,9 +155,10 @@ s b daemon stop --force
 WAIT_NONE=1 check "when bob's bridge goes, the authority lets go of his notes" "held: none" held a
 WAIT_NONE=1 check "and so does every other bridge" "held: none" held c
 
-# Late events: behind 30 ms with up to 20 ms of jitter, D = 40 ms is too
-# short for some of the authority's notes; the late ones still play, and
-# count in the late rate `4s peers` shows.
+# Late events: behind 80 ms with up to 60 ms of jitter, D = 100 ms is too
+# short for most of the authority's notes on cat's bridge (bob's, on the
+# machine, has 100 ms to spare); the late ones still play, and count in
+# the late rate `4s peers` shows.
 s c daemon stop --force
 start b --join "$URL"
 # Played while bob's bridge joins (before it follows): held back, then
@@ -165,7 +171,7 @@ off = clock("a")["now"] - p["t"]
 print(("stamped on the authority'"'"'s clock" if 0 <= off < 10 else "WRONG CLOCK") + f": {off:.3f} s ago")' a
 s b perf E3 --off --instrument synth --device early
 WAIT_NONE=1 check "(and ends there)" "held: none" held a
-start c --join "$URL" --sim-network 30,20,0
+start c --join "$URL" --sim-network 80,60,0
 py 'print(wait(lambda: all(clock(d)["exchanges"] >= 8 for d in ds), 30))' b c >/dev/null
 for i in $(seq 1 30); do s a perf C4 --instrument synth; s a perf C4 --off --instrument synth; done
 check "under heavy jitter, some notes reach cat's bridge late (and none bob's)" "cat late, bob on time" py '

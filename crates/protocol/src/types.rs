@@ -1142,6 +1142,40 @@ pub enum Event {
     ClockShift { shift: f64, moves: u64 },
     /// This subscriber fell behind and missed events; refetch `state.get`.
     Lagged { missed: u32 },
+    /// A bridge's own edit came back from the authority with other values
+    /// than it predicted (someone else's edit came after it, or the
+    /// authority refused it): the bridge now shows the authority's. The
+    /// UI flashes the controls of `keys`.
+    Rollback { rollback: Rollback },
+}
+
+/// One rolled-back optimistic edit on a bridge (RFC 0014, phase 4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct Rollback {
+    /// The edit's op id, its method, and the player who made it here.
+    pub op: String,
+    pub method: String,
+    pub user: String,
+    /// The authority's refusal, if it refused the edit.
+    #[serde(default)]
+    pub error: Option<String>,
+    pub keys: Vec<RolledBack>,
+}
+
+/// A key a rollback set back: the value predicted here, the authority's,
+/// and who set the authority's (its user and op seq).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct RolledBack {
+    pub key: String,
+    #[ts(type = "unknown")]
+    pub predicted: serde_json::Value,
+    #[ts(type = "unknown")]
+    pub now: serde_json::Value,
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub seq: Option<u64>,
 }
 
 impl Event {
@@ -1177,6 +1211,7 @@ impl Event {
             Event::PerfEvent { .. } => "perf_event",
             Event::ClockShift { .. } => "clock_shift",
             Event::Lagged { .. } => "lagged",
+            Event::Rollback { .. } => "rollback",
         }
     }
 }

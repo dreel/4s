@@ -2,7 +2,7 @@
 // come from the parameter registry, never duplicated in the UI.
 
 import type { ParamInfo } from "../generated/ParamInfo";
-import { act, app, client, setParam, useApp, useLive } from "../store";
+import { act, app, client, setParam, useApp, useLive, useRecent } from "../store";
 import { Knob } from "./controls";
 
 function range(info: ParamInfo | undefined): [number, number] {
@@ -24,6 +24,7 @@ export function ParamKnob({
 }) {
   const value = useApp((s) => s.snapshot?.params[path] ?? 0);
   const moving = useLive((s) => s.moving[path]);
+  const rolledBack = useRecent(useLive((s) => s.rolledBack[`param:${path}`]));
   const info = useApp((s) => s.registry.find((p) => p.path === path));
   const mapping = useApp((s) => s.mapping);
   const routed = useApp((s) => s.snapshot?.graph.mod_routes.some((r) => r.target === path) ?? false);
@@ -47,8 +48,9 @@ export function ParamKnob({
   );
   return (
     <div
-      className={`rounded ${mappable ? "outline outline-1 outline-sky-400 cursor-crosshair" : ""} ${routed ? "shadow-[0_0_0_1px_rgba(56,189,248,0.5)]" : ""}`}
+      className={`rounded transition-colors ${mappable ? "outline outline-1 outline-sky-400 cursor-crosshair" : ""} ${routed ? "shadow-[0_0_0_1px_rgba(56,189,248,0.5)]" : ""} ${rolledBack ? "bg-red-500/30" : ""}`}
       data-routed={routed}
+      data-rolled-back={rolledBack}
       onPointerDownCapture={
         mappable
           ? (e) => {

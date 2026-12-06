@@ -46,7 +46,10 @@ authority's token comes from `FOURS_JOIN_TOKEN`. `--sim-network
 delay,jitter,loss` slows and drops the bridge's link, for tests: each
 message arrives its delay (plus up to the jitter, in ms) after it was sent,
 in order, and each one received drops the connection with probability
-`loss`.
+`loss`. On such a bridge, `4s jam hold` (`replica.hold`, local clients
+only) holds every message its link sends or receives until `4s jam hold
+--off`, then delivers them in order: tests use it to have an edit in
+flight, or another's op not here yet, for as long as they look.
 
 `start` launches `4sd` in its own process group (closing the terminal or
 Ctrl-C does not affect it), waits until it is ready, and returns. It is a

@@ -170,8 +170,18 @@ pub struct ReplicaInfo {
     /// and whether they matched.
     pub checked: Option<u64>,
     pub agree: Option<bool>,
-    /// A bridge's edits sent to the authority and not yet applied here.
+    /// A bridge's edits sent to the authority and not yet answered.
     pub pending: u32,
+    /// A bridge's own edits shown before the authority ordered them (RFC
+    /// 0014 phase 4): those still in its overlay, all it made, and those
+    /// rolled back to the authority's values.
+    #[serde(default)]
+    pub overlay: u32,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub predicted: u64,
+    #[serde(default)]
+    pub rollbacks: u32,
     /// Snapshots a bridge took after joining (gaps, mismatches, reconnects
     /// too old to catch up from ops).
     pub resyncs: u32,
@@ -183,6 +193,16 @@ pub struct ReplicaInfo {
     /// authority schedules transport changes, and how late other replicas
     /// play a player's live events.
     pub delay_ms: f64,
+    /// A bridge's link is held (`replica.hold`, tests on a simulated
+    /// network): nothing goes up or comes down until it is released.
+    #[serde(default)]
+    pub held: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaHoldParams {
+    /// Hold (true) or release (false).
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -1932,6 +1952,10 @@ api! {
     ReplicaLeave = "replica.leave" (Empty) -> ReplicaInfo;
     /// Take a fresh snapshot from the authority.
     ReplicaResync = "replica.resync" (Empty) -> ReplicaInfo;
+    /// Testing, on a bridge started with `--sim-network`: hold every
+    /// message its link sends or receives (`on`), or release them, in
+    /// order. Local clients only.
+    ReplicaHold = "replica.hold" (ReplicaHoldParams) -> ReplicaInfo;
     /// Bridge to authority: catch up (a snapshot or the ops since a seq)
     /// and receive `replica_op` and `replica_hash` events from now on.
     ReplicaFollow = "replica.follow" (ReplicaFollowParams) -> ReplicaFollowResult;
@@ -1984,7 +2008,7 @@ impl Method {
             // are not journaled themselves: `replica.submit` runs any edit
             // (journaled when it runs), so this list is no allow-list for
             // it (the assistant refuses `replica.*`).
-            | ReplicaStatus | ReplicaJoin | ReplicaLeave | ReplicaResync | ReplicaFollow | ReplicaSubmit
+            | ReplicaStatus | ReplicaJoin | ReplicaLeave | ReplicaResync | ReplicaHold | ReplicaFollow | ReplicaSubmit
             | ReplicaPing | SessionPeers | ClockPing | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop => true,
             ParamSet | TransportPlay | TransportStop | TransportRecord | TransportLocate | ClipNew
             | ClipDuplicate | ClipRename | ClipDelete | ClipSelect | ClipLaunch | SongPlace | SongRemove

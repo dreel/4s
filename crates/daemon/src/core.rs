@@ -2462,6 +2462,10 @@ impl Core {
         if self.replica.role == Role::Bridge {
             match self.bridge_route(&req, client) {
                 replica::Route::Local => {}
+                replica::Route::Predict => {
+                    let user = user.map(str::to_string).unwrap_or_else(|| self.host_user.clone());
+                    return self.replica_predict(req, origin, client, &user, None);
+                }
                 replica::Route::Refuse(why) => return Err(RpcError::failed(why)),
                 replica::Route::Forward => {
                     return Err(RpcError::failed("this daemon is a bridge in a jam: its authority makes this change"));
@@ -2530,14 +2534,7 @@ impl Core {
             }
             // A launch is journaled with the clip it resolves to, so a replay
             // launches the same clip whatever its focus (RFC 0009).
-            Request::ClipLaunch(mut p) => {
-                if let Ok(id) = self.clip_target(p.instrument.as_deref(), client)
-                    && let Ok(n) = self.clip_id(&id, p.clip)
-                {
-                    (p.instrument, p.clip) = (Some(id), Some(n));
-                }
-                Request::ClipLaunch(p)
-            }
+            Request::ClipLaunch(p) => Request::ClipLaunch(self.launch_resolved(p, client)),
             req => req,
         };
         let method = req.method();
@@ -2583,6 +2580,16 @@ impl Core {
         };
         self.journal_push(entry, origin);
         result
+    }
+
+    /// A launch with the clip it resolves to for `client` (its focus).
+    pub(super) fn launch_resolved(&self, mut p: ClipLaunchParams, client: &str) -> ClipLaunchParams {
+        if let Ok(id) = self.clip_target(p.instrument.as_deref(), client)
+            && let Ok(n) = self.clip_id(&id, p.clip)
+        {
+            (p.instrument, p.clip) = (Some(id), Some(n));
+        }
+        p
     }
 
     /// Journal a change the daemon makes on a user's behalf outside a
@@ -2827,6 +2834,7 @@ impl Core {
             | Request::ReplicaJoin(_)
             | Request::ReplicaLeave(_)
             | Request::ReplicaResync(_)
+            | Request::ReplicaHold(_)
             | Request::ReplicaFollow(_)
             | Request::ReplicaSubmit(_)
             | Request::ReplicaPing(_)

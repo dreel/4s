@@ -29,9 +29,15 @@ hash: string,
  */
 checked: bigint | null, agree: boolean | null, 
 /**
- * A bridge's edits sent to the authority and not yet applied here.
+ * A bridge's edits sent to the authority and not yet answered.
  */
 pending: number, 
+/**
+ * A bridge's own edits shown before the authority ordered them (RFC
+ * 0014 phase 4): those still in its overlay, all it made, and those
+ * rolled back to the authority's values.
+ */
+overlay: number, predicted: number, rollbacks: number, 
 /**
  * Snapshots a bridge took after joining (gaps, mismatches, reconnects
  * too old to catch up from ops).
@@ -50,4 +56,9 @@ error: string | null,
  * authority schedules transport changes, and how late other replicas
  * play a player's live events.
  */
-delay_ms: number, };
+delay_ms: number, 
+/**
+ * A bridge's link is held (`replica.hold`, tests on a simulated
+ * network): nothing goes up or comes down until it is released.
+ */
+held: boolean, };

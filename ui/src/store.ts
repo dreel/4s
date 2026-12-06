@@ -3,7 +3,7 @@
 // data (meters, trigger flashes) lives in a separate store so it does not
 // re-render the whole app.
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { EventEnvelope } from "./generated/EventEnvelope";
 import type { HistoryStepResult } from "./generated/HistoryStepResult";
 import type { ParamInfo } from "./generated/ParamInfo";
@@ -60,6 +60,11 @@ export type LiveState = {
   moving: Record<string, number>;
   /** Each compressor's most gain reduction (dB) in the last meter period. */
   reduction: Record<string, number>;
+  /** In a jam, on a bridge: performance.now() when each state key (e.g.
+   * `param:bass.cutoff`) was rolled back to the authority's value (RFC
+   * 0014), and the last rollback, for a notice. */
+  rolledBack: Record<string, number>;
+  rollback: { text: string; at: number } | null;
 };
 
 class Store<T> {
@@ -103,7 +108,17 @@ export const app = new Store<AppState>({
   device: null,
   mapping: null,
 });
-export const live = new Store<LiveState>({ channels: {}, master: [0, 0], triggers: {}, lastNote: {}, takeNotes: {}, moving: {}, reduction: {} });
+export const live = new Store<LiveState>({
+  channels: {},
+  master: [0, 0],
+  triggers: {},
+  lastNote: {},
+  takeNotes: {},
+  moving: {},
+  reduction: {},
+  rolledBack: {},
+  rollback: null,
+});
 
 /** Select an instrument for the editor. */
 export function select(id: string) {
@@ -180,6 +195,7 @@ const UI_EVENTS: EventEnvelope["event"]["type"][] = [
   "project",
   "history",
   "reset",
+  "rollback",
 ];
 
 async function resync() {
@@ -258,6 +274,17 @@ function apply(env: EventEnvelope) {
     case "take_notes":
       live.set({ takeNotes: { ...live.state.takeNotes, [ev.instrument]: ev.notes } });
       return;
+    case "rollback": {
+      // The state events that put the authority's values back came first.
+      const now = performance.now();
+      const r = ev.rollback;
+      const rolledBack = { ...live.state.rolledBack };
+      for (const k of r.keys) rolledBack[k.key] = now;
+      const won = [...new Set(r.keys.map((k) => k.by).filter((b) => b))];
+      const why = r.error ? `refused: ${r.error}` : won.length ? `${won.join(", ")}'s edit came last` : "the jam has other values";
+      live.set({ rolledBack, rollback: { text: `${r.method} by ${r.user} rolled back (${why})`, at: now } });
+      return;
+    }
     case "midi_in":
     case "journal":
       return;
@@ -419,4 +446,17 @@ export function setParam(path: string, value: number) {
   const s = app.state.snapshot;
   if (s) app.set({ snapshot: { ...s, params: { ...s.params, [path]: value } } });
   return act(client.call("param.set", { path, value }));
+}
+
+/** True for `ms` after `at` (a performance.now() time), e.g. to flash a
+ * control a jam rolled back. */
+export function useRecent(at: number | undefined, ms = 900): boolean {
+  const [, tick] = useState(0);
+  const left = at === undefined ? 0 : at + ms - performance.now();
+  useEffect(() => {
+    if (left <= 0) return;
+    const t = setTimeout(() => tick((n) => n + 1), left);
+    return () => clearTimeout(t);
+  }, [at, left]);
+  return left > 0;
 }

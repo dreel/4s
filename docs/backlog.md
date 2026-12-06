@@ -201,10 +201,55 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   sends only past the last op), the next hash check forces a snapshot
   (hash with the op's values for kept keys, or hold every op while a
   gesture is open). (3) The engine's `SetParam` is queued before the
-  authority applies a bridge's move as its `param.set`; if that is
-  refused (seat permissions), or `perf_reset` drops values still due,
-  the engine keeps a value the state does not have (send the state's
-  value again).
+  authority applies a bridge's move as its `param.set`; if that fails
+  (the project was replaced between the queue and the show, so the path
+  is gone), or `perf_reset` drops values still due, the engine keeps a
+  value the state does not have (send the state's value again). There is
+  no per-seat permission check on `param.set`.
+- (2026-12-05, #72 CI-fix review) jam clock e2e: in
+  `scripts/e2e-jam-time.sh` the clock-estimate and beat-phase checks
+  match `"b "`, `"c "` and `" ok, c"`, which every output contains, so the
+  slow-link bridge `c` is never really checked (docs/validation.md says it
+  is). Have `offset_errors` and `in_phase` print one verdict (`all ok`
+  only when no entry is over or off) and check that.
+- (2026-12-05, #72 CI-fix review) jam delay: `jam.delay` (`set_jam_delay`,
+  `core/timing.rs`) emits no event, nor does a bridge applying `jam:delay`,
+  so other clients' `replica.status` goes stale. Emit one.
+- (2026-12-05, #72 CI-fix review) jam beat clock: a bridge's
+  `Command::Rate` is reset only in `clock_reset`; after a stop the next
+  start runs at the last trimmed rate (up to 0.05%) until the first beat
+  corrects it. Reset it to 1 on stop and start.
+- (2026-12-05, #72 CI-fix review) jam simulated network:
+  `sleep_until_precisely` (`link.rs`) spins on `yield_now` for up to 2 ms
+  per message; acceptable only for `--sim-network`. Say so in a comment.
+- (2026-12-05, #74 re-gate review) jam knob moves: on the authority a
+  local player's move is journaled as `perf.event`, while a bridge
+  player's move is applied as that player's `param.set`, so the two
+  journal and undo differently. Apply local moves the same way, or say
+  so in the RFC.
+- (2026-12-05, #74 review) jam knob moves on a bridge: `perf.event` with
+  `kind: param` always runs locally on a bridge and sets the project
+  through `set_param_by_hand` (`core/perf.rs`, `perf_param`); only the
+  queued event reaches the authority. With the link down the state
+  diverges, the reconnect snapshot overwrites it, and the queued move
+  may land on the authority up to 10 s late. Refuse it on a bridge that
+  is not following, or skip the local set until the link is up.
+- (2026-12-05, #74 review) jam knob moves: `perf_reset` is the only
+  place that clears `gestures` and `due`, and it runs only on joining or
+  leaving. A `project.load`/`project.new` on the authority mid-gesture
+  applies the moves still due to the new project as `param.set` (and
+  journals them), and stale gesture keys can hold back its first ops.
+  Clear `due`, `gestures` and `own` when the project is replaced.
+- (2026-12-05, #74 review) jam knob moves: the `Role::Bridge` arm under
+  `applying` in `perf_param` (`core/perf.rs`) and its doc comment say a
+  bridge records a gesture when another player's move is applied, but a
+  bridge's `perf_show` calls `set_param`, not `set_param_by_hand`, so
+  the arm is unreachable. Fix the comment or drop the arm.
+- (2026-12-05, #74 review) jam knob e2e: two checks in
+  `scripts/e2e-jam-knobs.sh` depend on machine speed: `len(between) >= 3`
+  (the watcher's CLI reads must see three intermediate values) and
+  `0 <= shown < 25` ms against a 10 ms tick taken under the core lock.
+  Loosen them, or read `last_param` and the journal instead of polling.
 - (2026-12-05, #73 review) jam held notes: a deferred note-off (a lost
   bridge's, a stale one's after a catch-up, or on leaving; scheduled
   `D` + 2 ms ahead so it follows a queued note-on) can cut another
@@ -223,6 +268,64 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   (missed note-offs), have no e2e check: the CLI cannot hold a key past
   its own connection, and no harness drops a link for a while. The e2e
   covers the same code with `perf.event` holders and `jam resync`.
+- (2026-12-05, RFC 0014 phase 4) jam optimistic edits, leftovers: (1)
+  `seat.focus` waits for the authority (seat focus is not replicated, see
+  the seats item). (2) A bridge still refuses `transport.record`, so a
+  take is recorded on the authority only. (3) Requests that name no
+  instrument (`step.set`, `clip.add`, ...) are resolved by the authority
+  against the client's focus there, which can differ from the bridge's:
+  the edit then rolls back (send them resolved, as `clip.launch` is). (4)
+  Only knobs flash on a rollback (`data-rolled-back`); steps and clips
+  get the header notice only. (5) A set overwritten by a later edit from
+  someone else is no rollback (the RFC's conflict rule): the bridge that
+  lost shows the winner's value with no flash. (6) An input that makes
+  several requests puts all its predicted keys on the last one. (7) An
+  edit answered while the authority holds its op back for a knob gesture
+  settles at the answer's (older) seq and can show the old value until
+  the gesture's op arrives.
+- (2026-12-06, #75/#76 CI) jam e2e timing: the jam scripts as they are
+  on #71-#74's own branches still read inside timing windows (fixed from
+  #75 up: `4s jam hold`, polling, wider playout delays); a CI run of one
+  of those branches alone can flake until the stack merges. The clock
+  checks in `e2e-jam-time.sh` (within 1 ms) and the sample-exact `t + D`
+  checks measure real time by design: a very loaded runner can still
+  fail them.
+- (2026-12-06, #75 CI) jam optimistic edits: an edit that changes
+  nothing here (a step set to what it already is) holds no key, so an op
+  from someone else for that key that the authority orders before it
+  shows here until the edit's own op comes back (a flicker; it ends
+  right). Hold the keys the request names even when unchanged.
+- (2026-12-06, part 1 re-gate review) jam optimistic edits: a
+  `clip.launch` / `song.back` shown first switches the bridge's engine
+  about half a round trip before the authority runs it, so near a launch
+  boundary they can switch a boundary apart with no rollback (forward
+  them, or time launches by the op). A rollback inside `replica_apply` is
+  journaled twice: in the `replica.rollback` entry and in the op entry's
+  `changes` (take the op's diff before settling). The overlay has no cap
+  while the link is down (like `waiting`). The knob flash and the
+  rollback notice have no Electron e2e (the jam spec could refuse a
+  bridge's edit as e2e-jam-optimistic.sh does).
+- (2026-12-05, #73 re-gate review) jam performance: a bridge can set any
+  `user`/`device` on a `perf.event` (`server.rs`), so it can release
+  another player's notes or act under their name; check `user` against
+  the users seated through that bridge. `hold_note` (`core/seats.rs`)
+  calls `ensure_room(1)` but pushes `NoteFrom` + `NoteOn`; use 2.
+  `perf.events` counts duplicate note-ons and note-offs that released
+  nothing, which inflates the late rate's denominator in `4s peers`.
+- (2026-12-05, #74 re-gate review) jam knob moves: when several gestures
+  end in one tick only the last user labels the flushed op (collect
+  them, or label it `perf`); `due` is shown in arrival order while the
+  engine applies timed `SetParam`s in time order, so under jitter the
+  shown value and the engine can briefly disagree (sort `due` by `at`).
+- (2026-12-05, #73 re-gate) e2e: the jam branches lack `0b4a7d0` (the
+  long-song sampler test waits up to 20 s), so that test can time out on
+  a loaded machine; it did once during the #73 gates while other e2e
+  ran, and on GitHub's runner for #73 at 125f531 (ui/e2e/app.spec.ts
+  "sampler: a song longer than a pad plays loads its first 60 s...":
+  pad-cut-3 still "3empty" after the 5 s expect while uploading a 150 s
+  WAV; passed on a re-run). To look into: how long the upload and decode
+  take against that timeout, and whether the sampler panel should show
+  a load in progress (it shows the pad empty until the load is done).
 - (2026-12-05, RFC 0014 phase 2) jam MIDI: on a bridge, MIDI input that
   edits (mapped knobs, a Block's pads) is refused (`Core::bridge_route`):
   it is resolved against the bridge's seats, which are not the

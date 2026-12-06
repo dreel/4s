@@ -88,7 +88,8 @@
     "seat.follow_knobs",
     "project.save",
     "project.list",
-    "engine.status"
+    "engine.status",
+    "replica.hold"
   ],
   "event": {
     "$defs": {
@@ -1262,6 +1263,23 @@
               "missed"
             ],
             "type": "object"
+          },
+          {
+            "description": "A bridge's own edit came back from the authority with other values\nthan it predicted (someone else's edit came after it, or the\nauthority refused it): the bridge now shows the authority's. The\nUI flashes the controls of `keys`.",
+            "properties": {
+              "rollback": {
+                "$ref": "#/$defs/Rollback"
+              },
+              "type": {
+                "const": "rollback",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "rollback"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2240,6 +2258,74 @@
         "required": [
           "at",
           "grid"
+        ],
+        "type": "object"
+      },
+      "Rollback": {
+        "description": "One rolled-back optimistic edit on a bridge (RFC 0014, phase 4).",
+        "properties": {
+          "error": {
+            "default": null,
+            "description": "The authority's refusal, if it refused the edit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/$defs/RolledBack"
+            },
+            "type": "array"
+          },
+          "method": {
+            "type": "string"
+          },
+          "op": {
+            "description": "The edit's op id, its method, and the player who made it here.",
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "method",
+          "user",
+          "keys"
+        ],
+        "type": "object"
+      },
+      "RolledBack": {
+        "description": "A key a rollback set back: the value predicted here, the authority's,\nand who set the authority's (its user and op seq).",
+        "properties": {
+          "by": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "now": true,
+          "predicted": true,
+          "seq": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "predicted",
+          "now"
         ],
         "type": "object"
       },
@@ -3348,7 +3434,7 @@
     "type": "object"
   },
   "project_format_version": 8,
-  "protocol_version": 15,
+  "protocol_version": 17,
   "read_only_methods": [
     "session.hello",
     "state.get",
@@ -3388,6 +3474,7 @@
     "replica.join",
     "replica.leave",
     "replica.resync",
+    "replica.hold",
     "replica.follow",
     "replica.submit",
     "replica.ping",
@@ -5902,6 +5989,18 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "ReplicaHoldParams": {
+        "properties": {
+          "on": {
+            "description": "Hold (true) or release (false).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on"
+        ],
         "type": "object"
       },
       "ReplicaJoinParams": {
@@ -8938,6 +9037,23 @@
           },
           "params": {
             "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Testing, on a bridge started with `--sim-network`: hold every\nmessage its link sends or receives (`on`), or release them, in\norder. Local clients only.",
+        "properties": {
+          "method": {
+            "const": "replica.hold",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/ReplicaHoldParams"
           }
         },
         "required": [

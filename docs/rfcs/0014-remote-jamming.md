@@ -484,6 +484,7 @@ New methods (each with a CLI command, per API parity):
 | `replica.leave` | `4s jam leave` | Back to being its own authority, keeping the current state. |
 | `replica.status` | `4s jam` | Role, authority, seq, hash agreement, clock offset, pending ops. |
 | `replica.resync` | `4s jam resync` | Force a fresh snapshot. |
+| `replica.hold` | `4s jam hold [--off]` | Tests, on a `--sim-network` bridge: hold the link's messages both ways, then release them in order. |
 | `clock.ping` | `4s clock` | Offset/RTT exchange; the CLI prints the estimate. |
 | `perf.event` | `4s perf C3 --at <t>` | A timestamped live event (also used by `4s render --input`). |
 | `jam.delay` | `4s jam delay 40ms` | The session's playout delay `D`, an authority op. |
@@ -571,8 +572,10 @@ open (`crates/daemon/src/core/replica.rs`, `crates/daemon/src/link.rs`):
   clients sit, and that RTT. On a bridge it asks the authority.
 - **Testing**: `4sd --sim-network delay,jitter,loss` (and `4s daemon start
   --sim-network`) delays each message on the link and drops the
-  connection on a lost one. `scripts/e2e-jam.sh` runs an authority and two
-  bridges.
+  connection on a lost one; `4s jam hold` (`replica.hold`) holds its
+  messages both ways until `--off`, so a test can look while an edit is
+  in flight without racing the link. `scripts/e2e-jam.sh` runs an
+  authority and two bridges.
 
 ### Phase 3 as built
 
@@ -734,6 +737,51 @@ Performance (`crates/daemon/src/core/perf.rs`):
   in between show, each gesture is one op on the bridges, and the hashes
   agree with no resync; a move from the slow link is due at `t + D` on
   the others within 1 ms by the clock.
+
+### Phase 4 as built
+
+Where the build differs from the design above, or settles what it left
+open (`crates/daemon/src/core/replica.rs`):
+
+- **Which edits.** `Route::Predict` takes `param.set`, the pattern's
+  set/step/note calls, `step.set`, `clip.set|add|remove|update`, lane
+  set/remove, `clip.launch`, and `song.back`, once the bridge has its
+  first snapshot (before
+  that they wait for the authority as in phase 2). Everything else waits
+  as before, `seat.focus` included (focus is not replicated yet).
+- **Prediction** runs the request here, unjournaled (the authority's op
+  is the bridge's journal entry), and diffs the replicated state around
+  it: the changed keys and their values are the edit's overlay entry.
+  The client is answered at once with the bridge's own result. What goes
+  up (`replica.submit`, through the link's queue, so one client's
+  requests stay in order) is the absolute request: a `pattern.toggle_step`
+  as the `pattern.set_step` it became, a launch with its clip resolved.
+  MIDI that edits is still refused on a bridge (the next part).
+- **Confirmed state.** A bridge keeps the authority's replicated state
+  apart (`confirmed`, with who set each key last); ops update it in
+  full and the live state only for keys no edit of ours holds. Hashes
+  are of the state shown with the keys our edits in flight hold put
+  back to their confirmed values (so anything else shown that the
+  authority does not have still mismatches and resyncs). The tempo is
+  never shown first: it moves the beat grid, which the authority times.
+  An edit leaves the overlay when its op
+  arrives (by op id) or, if it made none, once the bridge reaches the seq
+  the authority answered at; its keys then show the confirmed values
+  unless a later edit of ours holds them. A refusal, or a confirmed value
+  other than the predicted one, is a **rollback**: a `replica.rollback`
+  journal entry (the keys, predicted and authority values, who set them
+  and at which seq, the refusal) and a `rollback` event; the app flashes
+  the knob and says so in its header. A snapshot (a resync or reconnect)
+  puts the overlay back on top; the link resends the edits with their
+  ids and the authority runs each once.
+- **Conflicts.** As the diagram above: two sets of one key end in the
+  authority's order, the later bridge never shows the earlier value, and
+  neither is a rollback.
+- **`4s jam`** shows how many edits were shown first, how many are in
+  flight, and how many were rolled back (`replica.status`: `predicted`,
+  `overlay`, `rollbacks`).
+- **Testing**: `scripts/e2e-jam-optimistic.sh` (two bridges on 80 ms
+  links); see `docs/validation.md`.
 
 ## Impact on the principles
 

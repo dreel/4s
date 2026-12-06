@@ -7,7 +7,7 @@ import { Editor } from "./components/Editor";
 import { MidiPanel, ProjectPanel, RenderPanel } from "./components/Panels";
 import { SeatBadge, SeatChooser } from "./components/Seats";
 import { desktop } from "./desktop";
-import { app, client, launch, undo, useApp } from "./store";
+import { app, client, launch, undo, useApp, useLive, useRecent } from "./store";
 
 const LIFECYCLE_LABELS: Record<string, string> = {
   connected: "using running daemon",
@@ -98,12 +98,25 @@ function Header() {
         </div>
       )}
       {assistantAvailable && <AssistantToggle />}
+      <RollbackNotice />
       {error && (
         <button className="ml-auto text-xs text-red-400 truncate max-w-[40%]" title="dismiss" onClick={() => app.set({ error: null })} data-testid="error">
           {error}
         </button>
       )}
     </header>
+  );
+}
+
+/** In a jam: one of our edits came back with the authority's values. */
+function RollbackNotice() {
+  const r = useLive((s) => s.rollback);
+  const shown = useRecent(r?.at, 4000);
+  if (!r || !shown) return null;
+  return (
+    <div className="text-xs text-amber-400 truncate max-w-[35%]" data-testid="rollback" title={r.text}>
+      {r.text}
+    </div>
   );
 }
 
