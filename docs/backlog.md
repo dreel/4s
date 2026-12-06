@@ -193,6 +193,11 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 - (2026-12-05, #72 CI-fix review) jam simulated network:
   `sleep_until_precisely` (`link.rs`) spins on `yield_now` for up to 2 ms
   per message; acceptable only for `--sim-network`. Say so in a comment.
+- (2026-12-05, #74 re-gate review) jam knob moves: on the authority a
+  local player's move is journaled as `perf.event`, while a bridge
+  player's move is applied as that player's `param.set`, so the two
+  journal and undo differently. Apply local moves the same way, or say
+  so in the RFC.
 - (2026-12-05, #74 review) jam knob moves on a bridge: `perf.event` with
   `kind: param` always runs locally on a bridge and sets the project
   through `set_param_by_hand` (`core/perf.rs`, `perf_param`); only the
