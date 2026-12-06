@@ -2976,7 +2976,12 @@ fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
                     String::new()
                 };
                 let from = p.origin.as_ref().map(|o| format!("  (cut from {} {} - {})", o.path, fmt_time(o.start), fmt_time(o.end))).unwrap_or_default();
-                println!("{} pad {:<2} {:<24} {:.2}s{region}{from}", info.instrument, p.pad, p.name, p.seconds);
+                let state = match (&p.unavailable, p.downloading) {
+                    (Some(why), _) => format!("  UNAVAILABLE here: {why}"),
+                    (None, true) => "  downloading".to_string(),
+                    _ => String::new(),
+                };
+                println!("{} pad {:<2} {:<24} {:.2}s{region}{from}{state}", info.instrument, p.pad, p.name, p.seconds);
             }
         }
         Cmd::Sample { cmd: SampleCmd::Info { .. } } => {

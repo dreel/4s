@@ -122,7 +122,11 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   --up`. (6) `blobs.find` lists the cache directory on every lookup; keep
   an index. (7) A bridge gives up on a blob over its limit (`4sd
   --blob-max-mb`, at most 256 MB): a region of a long file on the
-  authority is not sent as its region alone.
+  authority is not sent as its region alone. (8) A blob given up on
+  after bad transfers stays given up across link reconnects (only a
+  size failure need); clear the others on a new link. (9)
+  `docs/engine.md` should say how `Locate` and `Play { count_in }`
+  interact on a bridge.
 - (2026-12-06, #73 gate review, left for later) (1) `NoteFrom` is its
   own command: a timed one drained before its `NoteOn` arrives stamps
   the next untimed note (the app's) with the other player's time, and
