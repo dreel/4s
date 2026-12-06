@@ -1073,9 +1073,17 @@ impl Core {
 
     /// Set a parameter from a hand (a request, a CC, a controller knob),
     /// which a take records into a lane; undo and loads use `set_param`.
+    /// In a jam, a player's move (a CC, a knob, a `param` event) is
+    /// performance too (`perf_param`).
     pub fn set_param_by_hand(&mut self, path: &str, value: f64, origin: &str) -> Result<ParamValue, RpcError> {
+        let before = self.param_id(path).ok().map(|id| self.params[id].value);
         let set = self.set_param(path, value, origin)?;
         self.record_move(path, set.value);
+        // A value that did not change is no move: it neither sends an
+        // event nor keeps a gesture going.
+        if before != Some(set.value) {
+            self.perf_param(path, set.value);
+        }
         Ok(set)
     }
 
@@ -1090,7 +1098,8 @@ impl Core {
             let target = self.params[id].target;
             if path == "transport.tempo" {
                 self.send_tempo(target, value as f32);
-            } else {
+            } else if !self.perf_applying() {
+                // (Another player's move has its engine command queued.)
                 self.send(Command::SetParam { target, value: value as f32 });
             }
             self.emit(origin, Event::ParamChanged { path: path.to_string(), value });
@@ -2823,7 +2832,7 @@ impl Core {
             | Request::ReplicaPing(_)
             | Request::SessionPeers(_) => Err(RpcError::failed("handled by connection")),
             Request::ClockPing(p) => ok(self.clock_info(p.sent, self.timing.clock.now())),
-            Request::PerfEvent(p) => ok(self.perf_event(p, client, Some(user))?),
+            Request::PerfEvent(p) => ok(self.perf_event(p, origin, client, Some(user))?),
             Request::JamDelay(p) => ok(self.set_jam_delay(p.ms)?),
             Request::HistoryUndo(_)
             | Request::HistoryRedo(_)

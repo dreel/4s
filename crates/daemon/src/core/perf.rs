@@ -11,6 +11,17 @@
 //! it; when the authority loses a bridge, it releases that bridge's
 //! players' notes everywhere, stamped when it noticed.
 //!
+//! A knob a player moves (a CC or a controller's knob, a `param` event) is
+//! performance too (a `param.set` stays an edit: confirmed by the
+//! authority, one op each): the replica where it moves sets it at once and sends a
+//! `param` event; every other replica's engine takes the value at `t + D`
+//! and shows it then. The authority holds back the ops of a moving knob
+//! (a "gesture") and sends its final value as one op once it has been
+//! still for `D` + 0.25 s, so the journal on the bridges has one entry per
+//! gesture and nothing jumps ahead of the delayed values; until then a
+//! replica keeps a knob it has values due for, or that its own player is
+//! turning, out of the ops it applies.
+//!
 //! Recording places a note at its stamp, not where it plays: the engine
 //! is told when each note was played (`Command::NoteFrom`), a key's driver
 //! timestamp included, so a take lands where the keys were hit, on the
@@ -26,6 +37,11 @@ const MARGIN: f64 = 0.002;
 const STAMP_RANGE: f64 = 10.0;
 /// Played events kept waiting for their feedback (for `last_perf`).
 const WAITING: usize = 64;
+/// A knob still for `D` plus this long has ended its gesture.
+const STILL: f64 = 0.25;
+/// A bridge's own player's knob: others' values for it, and ops' (which
+/// may be older), are not applied for `2 D` plus this long after a move.
+const OWN_HOLD: f64 = 0.75;
 
 /// A bridge's player's event on its way up the link, and whether it is
 /// stamped on this daemon's clock (played before the first clock
@@ -47,6 +63,30 @@ pub(crate) struct Perf {
     waiting: VecDeque<(u64, PerfPlayed)>,
     /// An authority: the holders each bridge's players play under.
     peers: HashMap<u64, BTreeSet<String>>,
+    /// An authority: the knobs a hand moved lately (local session time of
+    /// the last move, by whom); their ops wait for the gesture's end.
+    gestures: HashMap<String, (f64, String)>,
+    /// Others' knob moves not yet shown (their engine commands are queued).
+    due: VecDeque<DueParam>,
+    /// A bridge: the knobs its own players are turning, until when.
+    own: HashMap<String, f64>,
+    /// Applying a due value: its engine command is queued already, and it
+    /// is not sent on as a player's.
+    applying: bool,
+    last_param: Option<PerfPlayed>,
+}
+
+struct DueParam {
+    /// Local session time.
+    at: f64,
+    path: String,
+    value: f64,
+    played: PerfPlayed,
+    /// On the authority: the bridge, user and seat it came from (it is
+    /// applied as their `param.set`).
+    by: Option<(u64, String, Option<String>)>,
+    /// Its bridge has gone: applied as `jam`'s, in the player's name.
+    orphan: bool,
 }
 
 #[derive(Clone)]
@@ -88,6 +128,15 @@ impl Core {
         self.perf.last
     }
 
+    pub(super) fn perf_last_param(&self) -> Option<PerfPlayed> {
+        self.perf.last_param
+    }
+
+    /// Applying a due value (`set_param` leaves the engine alone).
+    pub(super) fn perf_applying(&self) -> bool {
+        self.perf.applying
+    }
+
     /// Performance travels: a bridge's link is up, or bridges follow.
     fn perf_shared(&self) -> bool {
         match self.replica.role {
@@ -121,6 +170,13 @@ impl Core {
             seat: seat.into(),
             device: device.into(),
         });
+    }
+
+    /// The stamp exactly as the source gave it (not through local time).
+    fn perf_stamp(&mut self, t: f64) {
+        if let Some(src) = &mut self.perf.src {
+            src.t = t;
+        }
     }
 
     pub(super) fn perf_end(&mut self) {
@@ -219,6 +275,7 @@ impl Core {
                 instrument: Some(instrument),
                 note: Some(note),
                 velocity: (kind == PerfKind::NoteOn).then_some(velocity),
+                ..Default::default()
             },
         };
         self.perf_send(event, "perf");
@@ -241,16 +298,10 @@ impl Core {
     pub(super) fn perf_event(
         &mut self,
         p: PerfEvent,
+        origin: &str,
         client: &str,
         user: Option<&str>,
     ) -> Result<PerfEventResult, RpcError> {
-        let note = p
-            .data
-            .note
-            .ok_or_else(|| RpcError::invalid("a note event names its note"))?;
-        if note > 127 {
-            return Err(RpcError::invalid("note must be 0..127"));
-        }
         if let Some(t) = p.t {
             // Within a few seconds of now: a stamp far off would hold the
             // note everywhere and play it elsewhere much later.
@@ -260,11 +311,6 @@ impl Core {
                 )));
             }
         }
-        let id = match &p.data.instrument {
-            Some(id) => self.find_instrument(id)?.id.clone(),
-            None => self.default_instrument(client)?,
-        };
-        let slot = self.slot(&id)?;
         // A client plays as its own user (a bridge's players reach the
         // authority through `perf_remote`).
         let user = user
@@ -279,8 +325,41 @@ impl Core {
         };
         let t = p.t.unwrap_or_else(|| self.authority_now());
         let local = t - self.clock_offset().unwrap_or(0.0);
+        if p.kind == PerfKind::Param {
+            let path = p
+                .data
+                .path
+                .ok_or_else(|| RpcError::invalid("a param event names its path"))?;
+            let value = p
+                .data
+                .value
+                .ok_or_else(|| RpcError::invalid("a param event has a value"))?;
+            // The tempo moves the jam's beat grid: an edit, timed by the
+            // authority (others drop it in `perf_remote_param` too).
+            if path == "transport.tempo" {
+                return Err(RpcError::invalid("the tempo is an edit, not a knob move: `4s set transport.tempo`"));
+            }
+            self.perf_begin(local, &user, &seat, &device);
+            self.perf_stamp(t);
+            let r = self.set_param_by_hand(&path, value, origin);
+            self.perf_end();
+            return r.map(|_| PerfEventResult { t });
+        }
+        let note = p
+            .data
+            .note
+            .ok_or_else(|| RpcError::invalid("a note event names its note"))?;
+        if note > 127 {
+            return Err(RpcError::invalid("note must be 0..127"));
+        }
+        let id = match &p.data.instrument {
+            Some(id) => self.find_instrument(id)?.id.clone(),
+            None => self.default_instrument(client)?,
+        };
+        let slot = self.slot(&id)?;
         let holder = holder(&user, &device);
         self.perf_begin(local, &user, &seat, &device);
+        self.perf_stamp(t);
         let r = match p.kind {
             PerfKind::NoteOn => self.hold_note(
                 &holder,
@@ -293,6 +372,8 @@ impl Core {
                 self.release_note(&holder, seats::input_key(0, note), Some(slot));
                 Ok(())
             }
+            // (Handled above.)
+            PerfKind::Param => Ok(()),
         };
         self.perf_end();
         r.map(|_| PerfEventResult { t })
@@ -305,6 +386,9 @@ impl Core {
     pub fn perf_remote(&mut self, ev: PerfEvent, peer: Option<u64>) -> Option<bool> {
         // A bridge without a clock estimate yet cannot place it.
         self.clock_offset()?;
+        if ev.kind == PerfKind::Param {
+            return self.perf_remote_param(ev, peer);
+        }
         let (Some(t), Some(note)) = (ev.t, ev.data.note) else {
             return None;
         };
@@ -373,6 +457,7 @@ impl Core {
                     send(self, Command::NoteOff { slot, note });
                 }
             }
+            PerfKind::Param => {}
         }
         self.perf.events += 1;
         self.perf.late += late as u64;
@@ -403,6 +488,19 @@ impl Core {
             self.perf.waiting.drain(..i);
             p.at = time;
             self.perf.last = Some(p);
+        }
+    }
+
+    /// A connection that went (whether or not it was a peer yet): knob
+    /// moves from it still waiting are applied when due all the same (the
+    /// engine here has them queued, and the other bridges were sent them),
+    /// but no longer as its player's client, which would seat that player
+    /// again after its clients were cleaned up.
+    pub fn perf_conn_gone(&mut self, conn: u64) {
+        for d in self.perf.due.iter_mut() {
+            if matches!(d.by, Some((c, ..)) if c == conn) {
+                d.orphan = true;
+            }
         }
     }
 
@@ -455,6 +553,7 @@ impl Core {
                     instrument: Some(instrument),
                     note: Some(h.note),
                     velocity: None,
+                    ..Default::default()
                 },
             };
             self.perf_send(event, "jam");
@@ -578,6 +677,9 @@ impl Core {
 
     /// Leaving a jam (or another authority): forget its players.
     pub(super) fn perf_reset(&mut self) {
+        self.perf.gestures.clear();
+        self.perf.due.clear();
+        self.perf.own.clear();
         self.perf.peers.clear();
         self.perf.waiting.clear();
         // Other replicas' players' notes (a player here keeps theirs).
@@ -588,5 +690,167 @@ impl Core {
                 self.release_after_queued(h.slot, h.note);
             }
         }
+    }
+
+    // ---- knob gestures -----------------------------------------------------
+
+    /// A player here moved `path` to `value` (input between `perf_begin`
+    /// and `perf_end`), or another's move is applied: in a jam, a gesture
+    /// (its ops wait on the authority; a bridge keeps others' values for it
+    /// out) and, for a player here, a `param` event to the others.
+    pub(super) fn perf_param(&mut self, path: &str, value: f64) {
+        let player = self.perf.src.is_some() && !self.perf.applying;
+        if path == "transport.tempo" || !self.perf_shared() || !(player || self.perf.applying) {
+            return;
+        }
+        let now = self.timing.clock.now();
+        let user = self.acting.clone().unwrap_or_else(|| self.host_user.clone());
+        match self.replica.role {
+            Role::Authority => {
+                self.perf.gestures.insert(path.to_string(), (now, user.clone()));
+            }
+            Role::Bridge => {
+                let until = now + 2.0 * self.timing.delay + OWN_HOLD;
+                self.perf.own.insert(path.to_string(), until);
+            }
+        }
+        let Some(src) = self.perf.src.clone().filter(|_| player) else {
+            return;
+        };
+        let (t, user, seat, device) = (src.t, src.user, Some(src.seat), src.device);
+        let event = PerfEvent {
+            t: Some(t),
+            user: Some(user),
+            seat,
+            device: Some(device),
+            kind: PerfKind::Param,
+            data: PerfData {
+                path: Some(path.to_string()),
+                value: Some(value),
+                ..Default::default()
+            },
+        };
+        self.perf_send(event, "perf");
+    }
+
+    /// Another player's knob move: its engine takes the value at `t + D`
+    /// and it is shown then (`perf_tick`); on the authority, applied then
+    /// as that player's `param.set`. True if it arrived late.
+    fn perf_remote_param(&mut self, ev: PerfEvent, peer: Option<u64>) -> Option<bool> {
+        let (Some(t), Some(path), Some(value)) = (ev.t, ev.data.path.clone(), ev.data.value) else {
+            return None;
+        };
+        if !t.is_finite()
+            || !value.is_finite()
+            || path == "transport.tempo"
+            || (t - self.authority_now()).abs() > STAMP_RANGE
+        {
+            return None;
+        }
+        let id = self.param_id(&path).ok()?;
+        let offset = self.clock_offset().unwrap_or(0.0);
+        let now = self.timing.clock.now();
+        let due = t + self.timing.delay - offset;
+        let late = due < now + MARGIN;
+        let at = if late { now } else { due };
+        self.perf.events += 1;
+        self.perf.late += late as u64;
+        if let Some(conn) = peer {
+            self.perf_send(ev.clone(), &format!("bridge:{conn}"));
+        }
+        // A knob this replica's own player is turning: theirs, here, until
+        // the gesture's op settles it.
+        if self.perf.own.get(&path).is_some_and(|until| *until > now) {
+            return Some(late);
+        }
+        let value = self.params[id].info.clamp(value);
+        let target = self.params[id].target;
+        self.send_at(at, Command::SetParam { target, value: value as f32 });
+        let by = peer.map(|conn| (conn, ev.user.clone().unwrap_or_default(), ev.seat.clone()));
+        self.perf.due.push_back(DueParam {
+            at,
+            path,
+            value,
+            played: PerfPlayed { t, due, at, late },
+            by,
+            orphan: false,
+        });
+        if late {
+            self.perf_tick();
+        }
+        Some(late)
+    }
+
+    /// Often (every 10 ms): show the knob moves now due, and on the
+    /// authority send the final values of gestures that ended.
+    pub fn perf_tick(&mut self) {
+        if self.perf.due.is_empty() && self.perf.gestures.is_empty() && self.perf.own.is_empty() {
+            return;
+        }
+        let now = self.timing.clock.now();
+        while let Some(i) = self.perf.due.iter().position(|d| d.at <= now) {
+            let d = self.perf.due.remove(i).unwrap();
+            self.perf_show(d, now);
+        }
+        self.perf.own.retain(|_, until| *until > now);
+        if self.replica.role == Role::Authority && !self.perf.gestures.is_empty() {
+            let still = self.timing.delay + STILL;
+            let due = &self.perf.due;
+            let mut ended = None;
+            self.perf.gestures.retain(|path, (last, user)| {
+                let moving = now - *last < still || due.iter().any(|d| &d.path == path);
+                if !moving {
+                    ended = Some(user.clone());
+                }
+                moving
+            });
+            if let Some(user) = ended {
+                self.replica_flush(user);
+            }
+        }
+    }
+
+    fn perf_show(&mut self, d: DueParam, now: f64) {
+        self.perf.applying = true;
+        match d.by {
+            Some((conn, user, seat)) if self.replica.role == Role::Authority => {
+                // One client per player (seated, checked, and grouped as them);
+                // it goes with the bridge's (`bridged_clients`).
+                let (client, origin) = if d.orphan {
+                    ("jam".to_string(), "jam".to_string())
+                } else {
+                    let client = format!("bridge:{conn}/perf:{user}");
+                    let origin = format!("bridge:{conn}");
+                    self.bridged_hello(&client, &origin, &user, seat);
+                    (client, origin)
+                };
+                let req = Request::ParamSet(ParamSetParams { path: d.path.clone(), value: d.value });
+                if let Err(e) = self.handle(req, &origin, &client, Some(&user)) {
+                    tracing::warn!("jam: {user}'s move of {}: {}", d.path, e.message);
+                }
+            }
+            _ => {
+                if let Err(e) = self.set_param(&d.path, d.value, "jam") {
+                    tracing::warn!("jam: a move of {}: {}", d.path, e.message);
+                }
+            }
+        }
+        self.perf.applying = false;
+        self.perf.last_param = Some(PerfPlayed { at: now, ..d.played });
+    }
+
+    /// An authority: `param:<path>` is a knob in a gesture (its ops wait).
+    pub(super) fn perf_gesture_key(&self, key: &str) -> bool {
+        key.strip_prefix("param:").is_some_and(|p| self.perf.gestures.contains_key(p))
+    }
+
+    /// A bridge: an op's `param:<path>` is left for the moves (values are
+    /// due for it, or its own player is turning it).
+    pub(super) fn perf_keeps_key(&self, key: &str) -> bool {
+        let Some(path) = key.strip_prefix("param:") else {
+            return false;
+        };
+        let now = self.timing.clock.now();
+        self.perf.due.iter().any(|d| d.path == path) || self.perf.own.get(path).is_some_and(|until| *until > now)
     }
 }

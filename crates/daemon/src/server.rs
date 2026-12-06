@@ -50,6 +50,18 @@ pub async fn serve(
             }
         });
     }
+    {
+        // Knob moves due, and gestures that ended (`Core::perf_tick`).
+        let core = core.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_millis(10));
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                every.tick().await;
+                core.lock().unwrap().perf_tick();
+            }
+        });
+    }
     let clock = core.lock().unwrap().session_clock();
     {
         // The authority's clock moving at once reaches its bridges at once.
@@ -175,6 +187,7 @@ async fn handle_connection(
             // Its players' keys are up now, everywhere.
             c.perf_peer_gone(conn.id);
         }
+        c.perf_conn_gone(conn.id);
         for b in c.bridged_clients(&format!("bridge:{}/", conn.id)) {
             c.bridged_gone(&b);
         }

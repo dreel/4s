@@ -705,6 +705,21 @@ Performance (`crates/daemon/src/core/perf.rs`):
   it missed while its link was down; its own players' keys stay down
   through a snapshot. `4s clock` lists the notes a daemon holds for
   players.
+- **Knob moves.** A player's knob move (a CC or a controller's knob on
+  the authority, a `perf.event` of kind `param` anywhere) is performance:
+  it sets the knob at once where it was made and goes out as a `param`
+  event; every other replica's engine takes the value at `t + D` (a timed
+  `SetParam`) and shows it then (`perf_tick`, every 10 ms); the authority
+  applies a bridge's move then as that player's `param.set` (journaled
+  and undoable as theirs). The authority holds back the ops of a knob in
+  a gesture and sends what they changed as one op once the knob has been
+  still for `D` + 0.25 s, so a bridge's journal has one entry per
+  gesture. Until then a bridge keeps a knob out of the ops it applies
+  while values are due for it, or while its own player turns it (for
+  `2 D` + 0.75 s after a move), so nothing jumps ahead of the delayed
+  values, and the hashes agree once the op lands. A `param.set` stays an
+  edit (confirmed by the authority, one op each). `4s clock` shows the
+  last move shown (`last_param`).
 - **Testing**: `scripts/e2e-jam-perf.sh` checks, against the system
   clock on one machine, that a note from either bridge (one on a 30 ms
   link) and from the authority plays at `t + D` on the others, on the
@@ -713,7 +728,12 @@ Performance (`crates/daemon/src/core/perf.rs`):
   bridge is killed; that late events under jitter are counted and shown
   in `4s peers`; and that a take recorded on the authority from a
   bridge's notes is the same, tick for tick, as one played into a solo
-  daemon.
+  daemon. `scripts/e2e-jam-knobs.sh` turns a knob through twelve values
+  from a bridge and from the authority and reads another replica as fast
+  as the CLI can: no value shows before it was sent plus `D`, the values
+  in between show, each gesture is one op on the bridges, and the hashes
+  agree with no resync; a move from the slow link is due at `t + D` on
+  the others within 1 ms by the clock.
 
 ## Impact on the principles
 

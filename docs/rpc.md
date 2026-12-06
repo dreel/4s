@@ -209,10 +209,11 @@ Implemented:
   link calls it on the authority with `sent` to estimate its offset; ops
   that change the transport or tempo carry `timing` (when, on the
   authority's clock), and `jam.delay` sets the playout delay; see "Phase 3
-  as built". `perf.event` (`4s perf`) plays a live note stamped with when
-  it was played; the authority sends players' notes to bridges as
-  `perf_event` events, and each replica but the source plays them at
-  `t + D`.
+  as built". `perf.event` (`4s perf`) plays a live note, or moves a knob
+  (`kind: "param"`), stamped with when it was played; the authority sends
+  players' events to bridges as `perf_event` events, and each replica but
+  the source plays them at `t + D`. A knob's moves reach the bridges'
+  state as one op when it is still (a `param.set` stays an edit: one op).
 
 ## Alternatives considered
 

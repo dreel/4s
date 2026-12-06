@@ -170,8 +170,7 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   files still agrees (`core/replica.rs`, `hash_of`). Phase 5's blobs
   remove both. A sampler load from an upload is refused on a bridge.
 - (2026-12-05, RFC 0014 phase 3) jam performance: pitch bend and
-  `voice.trigger` (a gated note) play only where they are played, and
-  knob moves are not performance events yet. A bridge still refuses
+  `voice.trigger` (a gated note) play only where they are played. A bridge still refuses
   `transport.record`, so only the authority records takes. The app's
   notes (`voice.note_on`) go out as device `app`, so two of one user's
   apps on one bridge release each other's notes elsewhere. Late events
@@ -179,6 +178,41 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   `perf:<user>/<device>` with no bridge in them: one user playing the
   same device name from two bridges (the CLI's default `cli`) shares
   one holder, and losing either bridge ends both's notes.
+- (2026-12-05, RFC 0014 phase 3) jam knob moves: the app's knob drags
+  are `param.set` edits (confirmed, one op each), not gestures; a
+  `gesture` flag or a `perf.event` param from the knob component would
+  make them performance. A bridge still refuses MIDI that edits, so its
+  CCs and controller knobs are not gestures yet (only `4s perf --param`
+  is). A bridge player's move is recorded into the authority's take when
+  it is applied there (at `t + D`), not at its stamp. A gesture's op goes
+  when any knob is still: it carries the other knobs' current values and
+  other users' held-back edits too, labelled `param.set` by the last
+  gesture's user (the bridges keep knobs out while values are due for
+  them). The authority's CC and controller-knob gesture path (through
+  `4s midi input`) has no e2e check.
+- (2026-12-05, PR C review) jam knob moves, consistency: (1) a bridge
+  keeps its own player's knob out of ops for `2 D` + 0.75 s after a move,
+  which usually covers the gesture's own op too, so when two players turn
+  one knob that bridge stays different until a hash check resyncs it
+  (lift the hold when the gesture's op arrives). (2) An unrelated edit
+  during a gesture carries the knob's current value; a bridge with values
+  still due for it keeps the key out and stores its hash for that seq
+  with the older value, and if no newer entry follows (`replica_flush`
+  sends only past the last op), the next hash check forces a snapshot
+  (hash with the op's values for kept keys, or hold every op while a
+  gesture is open). (3) The engine's `SetParam` is queued before the
+  authority applies a bridge's move as its `param.set`; if that is
+  refused (seat permissions), or `perf_reset` drops values still due,
+  the engine keeps a value the state does not have (send the state's
+  value again).
+- (2026-12-05, #73 review) jam held notes: a deferred note-off (a lost
+  bridge's, a stale one's after a catch-up, or on leaving; scheduled
+  `D` + 2 ms ahead so it follows a queued note-on) can cut another
+  player's note-on for the same instrument and note that is due before it
+  (`perf_hold_exactly` releases stale notes before holding the wanted
+  ones, so one catch-up can do this itself). Holding first, or cancelling
+  the off when a new hold arrives, would fix it. And a note played through
+  `4s midi input` on a bridge (an `input:` holder) has no e2e check.
 - (2026-12-05, PR B review) jam performance: `Command::NoteFrom` is engine
   state the next note takes; if the timed queue is full and one of the
   pair goes untimed, or the note is dropped, a later note gets its stamp.
@@ -229,6 +263,20 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 - (2026-12-05, RFC 0014 phase 2 review) jam e2e: the lossy-link step
   checks `resyncs 0` but not that the link dropped at all; at loss 0.1 it
   always has so far, but the check should require drops > 0.
+- (2026-12-06, #74 re-gate review) jam knob moves: a `param` perf
+  event on a bridge whose link is down (or one the authority refuses)
+  still changes the bridge's replicated state through
+  `set_param_by_hand`, and the link drops the event, so the bridge
+  differs until a hash check resyncs it (refuse it there, or roll it
+  back). When several gestures end in one tick, the flushed op's user is
+  whichever `retain` visited last (HashMap order: arbitrary). `perf_tick`
+  takes due moves out with `position` + `remove`, O(n^2) on a long queue
+  (pop from the front: `at` is nearly in order). On the authority each
+  move a bridge's player makes is its own `param.set` in that player's
+  undo history (a 12-value gesture is 12 undo steps; group a gesture).
+  A plain `param.set` from a bridge's client on a knob in someone else's
+  gesture is held back with the gesture's ops, so the bridge is answered
+  at the old seq and shows its edit only at the flush.
 - (2026-12-05, part 1 review) jam hashes: `replica_tick` sends no hash
   while the replicated state has changed without a journal entry (none
   known today: the transport stops only on request), so checks would pause

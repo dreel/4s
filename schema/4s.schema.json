@@ -1928,6 +1928,22 @@
               "null"
             ]
           },
+          "path": {
+            "default": null,
+            "description": "The parameter a `param` event sets, and its value (as `param.set`\ntakes it).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "default": null,
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "velocity": {
             "default": null,
             "description": "0..1 (note-on; default 1).",
@@ -1941,13 +1957,15 @@
         "type": "object"
       },
       "PerfEvent": {
-        "description": "A live performance event (RFC 0014): a note played, stamped with when\nit was played. The replica it was played on (its source) plays it at\nonce; every other replica plays it at `t + D` (`jam.delay`), or at once\nand counted late if it arrives after that; recording places it at `t`\neverywhere.",
+        "description": "A live performance event (RFC 0014): a note played or a knob moved,\nstamped with when it was played. The replica it was played on (its source) plays it at\nonce; every other replica plays it at `t + D` (`jam.delay`), or at once\nand counted late if it arrives after that; recording places it at `t`\neverywhere.",
         "properties": {
           "data": {
             "$ref": "#/$defs/PerfData",
             "default": {
               "instrument": null,
               "note": null,
+              "path": null,
+              "value": null,
               "velocity": null
             }
           },
@@ -1995,11 +2013,20 @@
       },
       "PerfKind": {
         "description": "What a performance event does.",
-        "enum": [
-          "note_on",
-          "note_off"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "note_on",
+              "note_off"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "param",
+            "description": "A knob moved: `data.path` set to `data.value` (a hand's move; its\nfinal value also reaches every replica as one op).",
+            "type": "string"
+          }
+        ]
       },
       "Placement": {
         "description": "A clip placed on the song timeline. It plays from `offset` ticks into\nthe clip, looping at the clip's length, for `length` ticks.",
@@ -3321,7 +3348,7 @@
     "type": "object"
   },
   "project_format_version": 8,
-  "protocol_version": 14,
+  "protocol_version": 15,
   "read_only_methods": [
     "session.hello",
     "state.get",
@@ -5124,6 +5151,22 @@
               "null"
             ]
           },
+          "path": {
+            "default": null,
+            "description": "The parameter a `param` event sets, and its value (as `param.set`\ntakes it).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "default": null,
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "velocity": {
             "default": null,
             "description": "0..1 (note-on; default 1).",
@@ -5137,13 +5180,15 @@
         "type": "object"
       },
       "PerfEvent": {
-        "description": "A live performance event (RFC 0014): a note played, stamped with when\nit was played. The replica it was played on (its source) plays it at\nonce; every other replica plays it at `t + D` (`jam.delay`), or at once\nand counted late if it arrives after that; recording places it at `t`\neverywhere.",
+        "description": "A live performance event (RFC 0014): a note played or a knob moved,\nstamped with when it was played. The replica it was played on (its source) plays it at\nonce; every other replica plays it at `t + D` (`jam.delay`), or at once\nand counted late if it arrives after that; recording places it at `t`\neverywhere.",
         "properties": {
           "data": {
             "$ref": "#/$defs/PerfData",
             "default": {
               "instrument": null,
               "note": null,
+              "path": null,
+              "value": null,
               "velocity": null
             }
           },
@@ -5191,11 +5236,20 @@
       },
       "PerfKind": {
         "description": "What a performance event does.",
-        "enum": [
-          "note_on",
-          "note_off"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "note_on",
+              "note_off"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "param",
+            "description": "A knob moved: `data.path` set to `data.value` (a hand's move; its\nfinal value also reaches every replica as one op).",
+            "type": "string"
+          }
+        ]
       },
       "Placement": {
         "description": "A clip placed on the song timeline. It plays from `offset` ticks into\nthe clip, looping at the clip's length, for `length` ticks.",

@@ -3,8 +3,8 @@ import type { PerfData } from "./PerfData";
 import type { PerfKind } from "./PerfKind";
 
 /**
- * A live performance event (RFC 0014): a note played, stamped with when
- * it was played. The replica it was played on (its source) plays it at
+ * A live performance event (RFC 0014): a note played or a knob moved,
+ * stamped with when it was played. The replica it was played on (its source) plays it at
  * once; every other replica plays it at `t + D` (`jam.delay`), or at once
  * and counted late if it arrives after that; recording places it at `t`
  * everywhere.
