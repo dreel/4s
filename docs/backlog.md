@@ -244,7 +244,12 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   back). When several gestures end in one tick, the flushed op's user is
   whichever `retain` visited last (HashMap order: arbitrary). `perf_tick`
   takes due moves out with `position` + `remove`, O(n^2) on a long queue
-  (pop from the front: `at` is nearly in order).
+  (pop from the front: `at` is nearly in order). On the authority each
+  move a bridge's player makes is its own `param.set` in that player's
+  undo history (a 12-value gesture is 12 undo steps; group a gesture).
+  A plain `param.set` from a bridge's client on a knob in someone else's
+  gesture is held back with the gesture's ops, so the bridge is answered
+  at the old seq and shows its edit only at the flush.
 - (2026-12-05, part 1 review) jam hashes: `replica_tick` sends no hash
   while the replicated state has changed without a journal entry (none
   known today: the transport stops only on request), so checks would pause

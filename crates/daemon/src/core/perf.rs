@@ -85,6 +85,8 @@ struct DueParam {
     /// On the authority: the bridge, user and seat it came from (it is
     /// applied as their `param.set`).
     by: Option<(u64, String, Option<String>)>,
+    /// Its bridge has gone: applied as `jam`'s, in the player's name.
+    orphan: bool,
 }
 
 #[derive(Clone)]
@@ -489,15 +491,21 @@ impl Core {
         }
     }
 
-    /// The authority lost bridge `conn`: the notes its players hold end,
-    /// here and on every other bridge, stamped now.
-    /// A connection that went: knob moves from it still waiting are
-    /// dropped (applied later they would seat its player again, after its
-    /// clients were cleaned up). Whether or not it was a peer yet.
+    /// A connection that went (whether or not it was a peer yet): knob
+    /// moves from it still waiting are applied when due all the same (the
+    /// engine here has them queued, and the other bridges were sent them),
+    /// but no longer as its player's client, which would seat that player
+    /// again after its clients were cleaned up.
     pub fn perf_conn_gone(&mut self, conn: u64) {
-        self.perf.due.retain(|d| !matches!(d.by, Some((c, ..)) if c == conn));
+        for d in self.perf.due.iter_mut() {
+            if matches!(d.by, Some((c, ..)) if c == conn) {
+                d.orphan = true;
+            }
+        }
     }
 
+    /// The authority lost bridge `conn`: the notes its players hold end,
+    /// here and on every other bridge, stamped now.
     pub fn perf_peer_gone(&mut self, conn: u64) {
         let Some(holders) = self.perf.peers.remove(&conn) else {
             return;
@@ -765,6 +773,7 @@ impl Core {
             value,
             played: PerfPlayed { t, due, at, late },
             by,
+            orphan: false,
         });
         if late {
             self.perf_tick();
@@ -807,9 +816,14 @@ impl Core {
             Some((conn, user, seat)) if self.replica.role == Role::Authority => {
                 // One client per player (seated, checked, and grouped as them);
                 // it goes with the bridge's (`bridged_clients`).
-                let client = format!("bridge:{conn}/perf:{user}");
-                let origin = format!("bridge:{conn}");
-                self.bridged_hello(&client, &origin, &user, seat);
+                let (client, origin) = if d.orphan {
+                    ("jam".to_string(), "jam".to_string())
+                } else {
+                    let client = format!("bridge:{conn}/perf:{user}");
+                    let origin = format!("bridge:{conn}");
+                    self.bridged_hello(&client, &origin, &user, seat);
+                    (client, origin)
+                };
                 let req = Request::ParamSet(ParamSetParams { path: d.path.clone(), value: d.value });
                 if let Err(e) = self.handle(req, &origin, &client, Some(&user)) {
                     tracing::warn!("jam: {user}'s move of {}: {}", d.path, e.message);
