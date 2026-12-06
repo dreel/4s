@@ -65,6 +65,9 @@ a = clock("a")["epoch_unix"]
 out = []
 for d in ds[1:]:
     c = clock(d)
+    if c["offset_ms"] is None:
+        out.append(f"{d} OVER (no estimate yet)")
+        continue
     err = abs(c["offset_ms"] - (c["epoch_unix"] - a) * 1000)
     out.append(f"{d} " + ("ok" if err < 1 else "OVER") + f" ({err:.3f} ms)")
 print(", ".join(out))
@@ -90,12 +93,12 @@ print(("same" if spread < 1 else "differ") + f" within {spread:.3f} ms of the au
 in_phase() {
   py '
 time.sleep(2.5)
+wait(lambda: all(clock(d)["phase_ms"] is not None for d in ds), 10)
 out = []
 for d in ds:
-    c = clock(d)
-    p = c["phase_ms"]
-    out.append(f"{d} {p:+.3f} ms" + (" ok" if p is not None and abs(p) < 1 else " OFF"))
-print(", ".join(out))
+    p = clock(d)["phase_ms"]
+    out.append(f"{d} OFF (none yet)" if p is None else f"{d} " + ("ok" if abs(p) < 1 else "OFF") + f" ({p:+.3f} ms)")
+print(", ".join(out) + (": all ok" if all(" ok " in o for o in out) else ": OFF"))
 ' "$@"
 }
 
@@ -135,17 +138,16 @@ check "and every bridge has it" "delay 60 ms" on c jam delay
 
 s b play
 check "play starts on the same sample everywhere" "same within" same_start a b c
-check "the bridges keep the authority's beat" "b" in_phase b c
-check "(both)" " ok, c" in_phase b c
+check "the bridges keep the authority's beat" "all ok" in_phase b c
 check "nobody had to jump" "jumps 0" on c clock
 s a tempo 133
-check "a tempo change lands on the same bar line" " ok, c" in_phase b c
+check "a tempo change lands on the same bar line" "all ok" in_phase b c
 SINCE=$(last_start) && s c play
 check "a restart while playing starts together again" "same within" same_start a b c
 sleep 2 # into the bar after the restart
 s c daemon stop --force
 start c --join "$URL" --sim-network 30,1,0
-check "a bridge that joins while playing jumps onto the beat" "c " in_phase c
+check "a bridge that joins while playing jumps onto the beat" "all ok" in_phase c
 check "on one of the authority's bar lines" "after the start" py '
 wait(lambda: clock("c")["started"] is not None and clock("c")["relocations"] > 0, 15)
 bar = 4 * 60 / 133
@@ -157,9 +159,11 @@ print(f"bar line {round(k)} after the start (off by {abs(k - round(k)) * bar * 1
 # latency in it), and the timed changes that reached each bridge late.
 song_zero() {
   py '
-wait(lambda: all(clock(d)["song_zero"] is not None for d in ds), 5)
+wait(lambda: all(clock(d)["song_zero"] is not None for d in ds), 10)
 cs = {d: clock(d) for d in ds}
 z = {d: cs[d]["song_zero"] for d in ds}
+if any(v is None for v in z.values()):
+    print("apart: no song position yet on", [d for d in ds if z[d] is None]); sys.exit()
 spread = max(abs(z[d] - z["a"]) for d in ds) * 1000
 late = ", ".join("%s %d" % (d, cs[d]["late_changes"]) for d in ds[1:])
 print(("together" if spread < 1 else "apart") + f" within {spread:.3f} ms", {d: round((z[d] - z["a"]) * 1000, 3) for d in ds}, f"(late changes: {late})")
