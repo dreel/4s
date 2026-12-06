@@ -817,7 +817,10 @@ Samples (`crates/daemon/src/core/blobs.rs`, `samples.rs`, `link.rs`,
   `BLOB_CHUNK_BYTES` chunks naming their SHA-256 (the authority refuses
   an upload whose bytes hash otherwise, and the usual upload caps apply),
   then forwards the load naming that upload. The op that comes back names
-  the hash, which the bridge has. This lifts phase 2's refusal.
+  the hash, which the bridge has. This lifts phase 2's refusal. A load
+  of a path the jam already names (a pad's file, or its region's source:
+  the sample editor applying a region) goes up as it is, for the
+  authority to read.
 - **Projects.** A save writes the hash of each bundle file (a region is a
   new WAV, with its own hash); a format-8 project (no hashes) is hashed
   as it loads. An authority loading a state value whose file is gone

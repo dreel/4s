@@ -44,7 +44,9 @@ pub(super) struct Blobs {
     /// The cache's size cap, in bytes.
     cap: u64,
     /// A file's SHA-256, by path, while its size and modification time
-    /// stay what they were when it was hashed.
+    /// stay what they were when it was hashed. (A file rewritten in place
+    /// at the same size within the file system's time resolution keeps
+    /// its old hash here; samples are not edited that way.)
     memo: HashMap<PathBuf, (u64, Option<SystemTime>, String)>,
     /// Blobs a bridge is fetching (hash -> extension), and where it sends
     /// the hashes to fetch (its link's fetcher).
@@ -217,7 +219,6 @@ impl Core {
         let Some(ext) = self.blobs.wanted.get(hash).cloned() else { return Ok(()) };
         let keep = self.played_hashes();
         let file = self.blobs.insert(hash, &ext, bytes, &keep)?;
-        self.blobs.wanted.remove(hash);
         tracing::info!("blob {hash} arrived ({} bytes)", bytes.len());
         let waiting: Vec<(String, u32)> = self
             .samples
@@ -228,8 +229,8 @@ impl Core {
             let Some(s) = self.samples.get(&id).and_then(|p| p.get(&pad)) else { continue };
             let (shown, region, origin) = (s.path.clone(), s.region(), s.origin.clone());
             if self.in_flight >= RETURN_CAPACITY || self.ensure_room(1).is_err() {
-                tracing::warn!("blob {hash}: the engine is busy; pad {id}.{pad} stays silent");
-                continue;
+                // Still wanted: the fetcher tries again (finding it cached).
+                return Err(format!("the engine is busy; pad {id}.{pad} waits"));
             }
             match self.cut_sample(&file, region.0, region.1, origin) {
                 Ok(mut cut) => {
@@ -241,6 +242,7 @@ impl Core {
                 Err(e) => tracing::warn!("blob {hash}: pad {id}.{pad}: {}", e.message),
             }
         }
+        self.blobs.wanted.remove(hash);
         Ok(())
     }
 

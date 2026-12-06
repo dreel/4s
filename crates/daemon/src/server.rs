@@ -345,6 +345,13 @@ async fn bridge_sampler_load(
     user: &str,
     seat: Option<String>,
 ) -> Result<Value, RpcError> {
+    let known = core.lock().unwrap().bridge_load_check(&p)?;
+    if known {
+        // A sample the jam has (the sample editor's region of a pad's
+        // file): the authority has it under that path.
+        let request = serde_json::to_value(Request::SamplerLoad(p)).unwrap();
+        return daemon.jam.forward(request, client, origin, user, seat).await;
+    }
     let file = {
         let c = core.lock().unwrap();
         match (&p.path, &p.upload) {
@@ -364,6 +371,7 @@ async fn bridge_sampler_load(
     let bytes = tokio::fs::read(&file).await.map_err(|e| RpcError::invalid(format!("{}: {e}", file.display())))?;
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "sample.wav".into());
     let hash = core.lock().unwrap().blob_keep_own(&name, &bytes).map_err(RpcError::failed)?;
+    tracing::info!("sampler.load: sending {name} ({} bytes, sha256 {hash}) to the authority", bytes.len());
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let token = format!("bridge-{}-{nanos:x}", std::process::id());
     let chunks: Vec<&[u8]> = if bytes.is_empty() { vec![&bytes[..]] } else { bytes.chunks(BLOB_CHUNK_BYTES).collect() };

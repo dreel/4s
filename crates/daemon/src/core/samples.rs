@@ -121,6 +121,22 @@ impl Core {
         self.instruments.iter().filter(|i| i.kind == InstrumentType::Sampler).map(|i| self.sampler_info(&i.id)).collect()
     }
 
+    /// For a bridge's `sampler.load`, before it sends anything: the pad
+    /// must be a sampler's here, and whether the path names a sample the
+    /// jam has already (a pad's file or the source of a pad's region, as
+    /// the authority names it), which the authority loads as it is.
+    pub fn bridge_load_check(&self, p: &SamplerLoadParams) -> Result<bool, RpcError> {
+        self.resolve(p.instrument.as_deref(), InstrumentType::Sampler)?;
+        Self::check_pad(p.pad)?;
+        let Some(path) = &p.path else { return Ok(false) };
+        let named = self.resolve_data_path(path);
+        Ok(self
+            .samples
+            .values()
+            .flat_map(|pads| pads.values())
+            .any(|s| s.path == named || s.origin.as_ref().is_some_and(|o| self.resolve_data_path(&o.path) == named)))
+    }
+
     fn check_pad(pad: u32) -> Result<(), RpcError> {
         if !(1..=SAMPLER_PADS).contains(&pad) {
             return Err(RpcError::invalid(format!("pad must be 1..{SAMPLER_PADS}")));

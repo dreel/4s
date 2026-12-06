@@ -106,7 +106,9 @@ render bit-identically with the hashes (samples in them) agreeing, that a
 pad whose blob is still on its way says `downloading` and is silent (its
 fetch held with `4s jam hold --up`), that an upload not hashing as
 claimed is refused and leaves nothing, that `4s blob get` returns the
-same bytes, that a bridge's blob cache over its cap drops the sample no
+same bytes, that a region of a pad applied on a bridge (a load of the
+pad's own path, as the app's sample editor sends it) goes up as it is
+without the file sent again, that a bridge's blob cache over its cap drops the sample no
 pad plays and keeps the rest, that a bridge joining late fetches every
 sample, and that a save writes hashes (format 9) and a format-8 bundle
 is hashed as it loads.

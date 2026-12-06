@@ -166,6 +166,26 @@ EOF
 check "the jam agrees" "agree at seq" agree a b c
 check "and renders the same" "identical" renders_match a b c
 
+# ---- a region of a pad's sample, from a bridge -------------------------------
+# The sample editor loads a region of a pad by the pad's path, which in a
+# jam is a path on the authority's host: the bridge sends that load up as
+# it is (it neither reads the path here nor uploads the file again).
+check "bob's region of pad 1 (a load of the pad's own path) goes up as it is" "region 0.02-0.12 on a, b, c; nothing uploaded again" py <<'EOF'
+def sent():
+    return open(f"{tmp}/b/logs/4sd.log").read().count("sampler.load: sending")
+before = sent()
+src = pad("b", 1)["path"]
+# As the app sends it (the CLI would upload a file it can read here).
+out = run("b", "call", "sampler.load", json.dumps({"pad": 1, "path": src, "start": 0.02, "end": 0.12}))
+def region(d):
+    p = pad(d, 1)
+    return p and abs(p["start"] - 0.02) < 1e-6 and abs(p["end"] - 0.12) < 1e-6 and not p["downloading"]
+ok = [d for d in "abc" if until(lambda: region(d), 10)]
+print("region 0.02-0.12 on %s; %s" % (", ".join(ok) or "NONE (%s)" % out, "nothing uploaded again" if before >= 2 and sent() == before else "SENT %d -> %d" % (before, sent())))
+EOF
+check "the jam agrees" "agree at seq" agree a b c
+check "and renders the same" "identical" renders_match a b c
+
 # ---- what is refused ------------------------------------------------------
 check "an upload whose bytes do not hash as claimed is refused" "refused" on a sample upload "$TMP/files/kick.wav" --hash 0000000000000000000000000000000000000000000000000000000000000000
 check "(and nothing of it is kept)" "not kept" py <<'EOF'
