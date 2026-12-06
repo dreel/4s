@@ -160,7 +160,21 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   only the region's own bytes travel. (7) A bridge's `sampler.load`
   refused by the authority after its upload leaves the blob in the
   bridge's cache and the upload on the authority (the pad and sampler
-  are checked on the bridge first, against its focus).
+  are checked on the bridge first, against its focus). (8) A bridge's
+  load copies its file into its blob cache and sends it before checking
+  that it decodes (the authority refuses non-audio only after the last
+  chunk): decode-check it on the bridge first. (9) `Blobs::touch` marks
+  use by mtime, which the source cache and `hash_file` take as a changed
+  file: each later load of that blob decodes and hashes it again (keep
+  the LRU order in memory). (10) A blob that arrives but does not decode
+  leaves its pads `downloading` for good (clear them or mark them
+  failed). (11) A blob in the cache under another extension is written
+  again under the wanted one. (12) On a bridge at another engine rate a
+  whole-file pad can count as a region (`whole()` compares the
+  authority's end with the bridge's `file_seconds`), so a save there
+  writes a region WAV. (13) A relative path in a bridge's `sampler.load`
+  is read in the bridge's data dir if it is a file there (else the
+  authority's): say so in `docs/rpc.md`.
 - (2026-12-05, #75 and #76 gate reviews, left for later) (1) A rollback
   settled inside `replica_apply` is journaled twice: in the
   `replica.rollback` entry and in the op entry's `changes` (take the op's
