@@ -140,9 +140,12 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   tempo parameter at once but the grid at the bar line, so the
   authority's `song_zero` uses the new tempo against the old grid until
   then. (3) `jam:delay` is replicated but not saved: an authority restart
-  resets D to 40 ms. (4) `sleep_until_precisely` in `link.rs` busy-yields
-  up to 2 ms a message; it runs only under `--sim-network`, and a comment
-  should say so.
+  resets D to 40 ms; say in `docs/rpc.md` that `jam.delay` is session
+  state. (4) `sleep_until_precisely` in `link.rs` busy-yields up to 2 ms
+  a message, and every message goes through it, `--sim-network` or not:
+  skip the delay stage when there is no simulation. (5)
+  `take_op_timing` relies on every request that sets `timing.op` being
+  journaled; clearing it at the start of each request would not.
 - (2026-12-05, RFC 0014 phase 1) determinism: some instrument state still
   carries history from earlier notes, so a replica that joins late can
   differ until its voices start fresh: 808 hat and cowbell oscillator
