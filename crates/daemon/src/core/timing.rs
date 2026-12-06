@@ -366,6 +366,13 @@ impl Core {
         self.timing.sync.set_remote(shift, moves);
     }
 
+    /// A bridge's link connected (again): its exchanges so far may be with
+    /// another authority process. The beat it keeps stays until the
+    /// follow's answer says otherwise.
+    pub fn clock_new_link(&mut self) {
+        self.timing.sync.clear();
+    }
+
     /// Forget the authority's clock (leaving a jam, or another authority).
     pub(super) fn clock_reset(&mut self) {
         self.timing.sync.clear();

@@ -70,7 +70,7 @@ for d in ds[1:]:
         continue
     err = abs(c["offset_ms"] - (c["epoch_unix"] - a) * 1000)
     out.append(f"{d} " + ("ok" if err < 1 else "OVER") + f" ({err:.3f} ms)")
-print(", ".join(out))
+print(", ".join(out) + (": all ok" if all(" ok " in o for o in out) else ": OVER"))
 ' "$@"
 }
 
@@ -108,8 +108,7 @@ URL=$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['url'])"
 start b --join "$URL"
 start c --join "$URL" --sim-network 30,1,0
 
-check "each bridge estimates the authority's clock within 1 ms" "b ok" offset_errors a b c
-check "(both of them, the slow link too)" "c ok" offset_errors a b c
+check "each bridge estimates the authority's clock within 1 ms (the slow link too)" "all ok" offset_errors a b c
 # A stall moves a clock later at once (the engine catches up on the
 # samples it missed): bob's bridge stopped for 300 ms keeps its estimate,
 # its exchanges from before the stall put on its clock as it is now.
@@ -168,8 +167,8 @@ print(("ok" if k > 0.5 and off < 2 else "OFF") + f", bar line {round(k)} after t
 # Where each daemon's song is: the time (on the authority's clock) its
 # song was at tick 0, from its engine's last step report (exact: no CLI
 # latency in it), and the timed changes that reached each bridge late.
-song_zero() {
-  py '
+song_zero() { # TOL: ms (default 1)
+  TOL=${TOL:-1} py '
 wait(lambda: all(clock(d)["song_zero"] is not None for d in ds), 25)
 cs = {d: clock(d) for d in ds}
 z = {d: cs[d]["song_zero"] for d in ds}
@@ -177,7 +176,7 @@ if any(v is None for v in z.values()):
     print("apart: no song position yet on", [d for d in ds if z[d] is None]); sys.exit()
 spread = max(abs(z[d] - z["a"]) for d in ds) * 1000
 late = ", ".join("%s %d" % (d, cs[d]["late_changes"]) for d in ds[1:])
-print(("together" if spread < 1 else "apart") + f" within {spread:.3f} ms", {d: round((z[d] - z["a"]) * 1000, 3) for d in ds}, f"(late changes: {late})")
+print(("together" if spread < float(os.environ["TOL"]) else "apart") + f" within {spread:.3f} ms", {d: round((z[d] - z["a"]) * 1000, 3) for d in ds}, f"(late changes: {late})")
 ' "$@"
 }
 s a locate 3
@@ -227,11 +226,29 @@ s a tempo 60 # a bar is 4 s
 s a record --count-in 4
 sleep 0.5
 start c --join "$URL" --sim-network 30,1,0
-check "a bridge that joins during a count-in starts the song together" "together" song_zero a c
+# (Placed through the clock estimate it has when it joins: within 2 ms,
+# as for a bridge that joins while playing.)
+TOL=2 check "a bridge that joins during a count-in starts the song together" "together" song_zero a c
 check "(it started in the count-in)" "in the count-in" py '
 c = clock("c")
 print("started in the count-in" if c["started_authority"] < c["song_zero"] - 1 else "started with the song (joined too late to test the count-in)", c["started_authority"], c["song_zero"])' c
 s a record --off
+s a stop
+
+# The authority restarts at the same address: its bridges reconnect to a
+# process with another clock, and estimate it afresh (not mixed with
+# exchanges against the old one).
+RESYNCS=$(py 'print(",".join(str(run(d, "jam")["resyncs"]) for d in ds))' b c)
+PORT=$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['url'].rsplit(':', 1)[1])")
+kill -9 "$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['pid'])")"
+sleep 1
+on a daemon start --no-audio --no-midi --listen "127.0.0.1:$PORT" >/dev/null
+RESYNCS=$RESYNCS py '
+before = dict(zip(ds, map(int, os.environ["RESYNCS"].split(","))))
+wait(lambda: all(run(d, "jam")["resyncs"] > before[d] for d in ds), 30)' b c
+check "after the authority restarts, each bridge estimates its new clock within 1 ms" "all ok" offset_errors a b c
+SINCE=$(last_start) s a play
+check "and play starts together again" "same within" same_start a b c
 s a stop
 
 echo "all $pass checks passed"
