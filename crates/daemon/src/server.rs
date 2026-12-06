@@ -68,14 +68,14 @@ pub async fn serve(
         let (core, jam, clock) = (core.clone(), jam.clone(), clock.clone());
         tokio::spawn(async move {
             let mut every = tokio::time::interval(std::time::Duration::from_millis(20));
-            let mut last = clock.shift();
+            let mut last = clock.moves();
             loop {
                 every.tick().await;
-                let shift = clock.shift();
-                if shift != last {
-                    last = shift;
+                let moves = clock.moves();
+                if moves != last {
+                    last = moves;
                     if jam.has_peers() {
-                        core.lock().unwrap().clock_shifted(shift);
+                        core.lock().unwrap().clock_shifted(clock.shift(), moves);
                     }
                 }
             }

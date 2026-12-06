@@ -705,9 +705,9 @@ impl Session<'_> {
                             Some(Pending::Clock) => {
                                 let received = clock.now();
                                 let info = result.ok().and_then(|r| serde_json::from_value::<ClockInfo>(r).ok());
-                                match info.as_ref().and_then(|i| Some((i.sent?, i.now, i.shift))) {
-                                    Some((sent, remote, shift)) => {
-                                        self.core.lock().unwrap().clock_exchange(crate::clock::Exchange { sent, remote, received }, shift)
+                                match info.as_ref().and_then(|i| Some((i.sent?, i.now, i.shift, i.moves))) {
+                                    Some((sent, remote, shift, moves)) => {
+                                        self.core.lock().unwrap().clock_exchange(crate::clock::Exchange { sent, remote, received }, shift, moves)
                                     }
                                     None => tracing::warn!("jam: a clock.ping failed"),
                                 }
@@ -796,7 +796,8 @@ impl Session<'_> {
                             }
                             Some("clock_shift") => {
                                 if let Some(shift) = event["shift"].as_f64() {
-                                    self.core.lock().unwrap().clock_remote_shift(shift);
+                                    let moves = event["moves"].as_u64().unwrap_or(0);
+                                    self.core.lock().unwrap().clock_remote_shift(shift, moves);
                                 }
                             }
                             Some("replica_hash") if !following => {
