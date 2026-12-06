@@ -1084,6 +1084,8 @@ impl Core {
             self.replica_capture(Request::ParamSet(ParamSetParams { path: path.to_string(), value: set.value, gesture: None }));
         }
         self.record_move(path, set.value);
+        // A value that did not change is no move: it neither sends an
+        // event nor keeps a gesture going.
         if before != Some(set.value) {
             self.perf_param(path, set.value);
         }
@@ -2683,7 +2685,8 @@ impl Core {
                 ok(ParamValue { path: p.path, value: self.params[id].value, moving })
             }
             // A knob being turned: performance in a jam (`perf_event`).
-            Request::ParamSet(p) if p.gesture == Some(true) => {
+            // (Not the tempo: an edit, timed by the authority.)
+            Request::ParamSet(p) if p.gesture == Some(true) && p.path != "transport.tempo" => {
                 let ev = PerfEvent {
                     t: None,
                     user: None,

@@ -567,7 +567,7 @@ impl Core {
                 };
             }
             // A knob being turned plays here and goes up as performance.
-            Request::ParamSet(p) if p.gesture == Some(true) => return Route::Local,
+            Request::ParamSet(p) if p.gesture == Some(true) && p.path != "transport.tempo" => return Route::Local,
             // An upload is a file here; the authority loads paths of its own.
             Request::SamplerLoad(p) if p.upload.is_some() => {
                 return Route::Refuse("this daemon is a bridge: samples do not travel to the authority yet".into());

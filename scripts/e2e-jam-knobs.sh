@@ -132,6 +132,8 @@ time.sleep(1.5)
 after = len([e for e in run("c", "journal", "--limit", "1000")["entries"] if e["method"] == "param.set"])
 v = run("c", "get", "synth.cutoff")["value"]
 print("%d op; cat has %s" % (after - before, v))' c
+check "the tempo is no knob move (it moves the beat grid: an edit)" "the tempo is an edit" on b perf 130 --param transport.tempo
+check "(on the authority too)" "the tempo is an edit" on a perf 130 --param transport.tempo
 
 # A knob move stamped by its source plays at t + D: the engine has it on
 # the sample (by the system clock, within 1 ms), and it shows within a
