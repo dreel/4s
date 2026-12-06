@@ -40,7 +40,8 @@ export function ParamKnob({
       max={max}
       defaultValue={info?.default ?? min}
       format={format}
-      onChange={(v) => void setParam(path, info?.kind === "integer" ? Math.round(v) : v)}
+      onChange={(v) => void setParam(path, info?.kind === "integer" ? Math.round(v) : v, true)}
+      onReset={(v) => void setParam(path, v)}
       testId={`knob-${path}`}
       size={size}
       moving={moving}

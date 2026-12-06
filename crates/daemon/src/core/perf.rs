@@ -135,6 +135,11 @@ impl Core {
         self.perf.applying
     }
 
+    /// A player here moves a knob and the jam takes it as performance.
+    pub(super) fn perf_player_shared(&self) -> bool {
+        self.perf.src.is_some() && !self.perf.applying && self.perf_shared()
+    }
+
     /// Performance travels: a bridge's link is up, or bridges follow.
     fn perf_shared(&self) -> bool {
         match self.replica.role {
@@ -798,7 +803,7 @@ impl Core {
                 let client = format!("bridge:{conn}/perf:{user}");
                 let origin = format!("bridge:{conn}");
                 self.bridged_hello(&client, &origin, &user, seat);
-                let req = Request::ParamSet(ParamSetParams { path: d.path.clone(), value: d.value });
+                let req = Request::ParamSet(ParamSetParams { path: d.path.clone(), value: d.value, gesture: None });
                 if let Err(e) = self.handle(req, &origin, &client, Some(&user)) {
                     tracing::warn!("jam: {user}'s move of {}: {}", d.path, e.message);
                 }

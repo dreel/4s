@@ -122,6 +122,16 @@ check "(one op)" "1 param.set: ann" py '
 es = [e for e in run("b", "journal", "--limit", "1000")["entries"] if e["method"] == "param.set" and e["user"] == "ann"]
 print(f"{len(es)} param.set: ann")' b
 check "the hashes agree" "agree; resyncs 0, 0" agree a b c
+# `4s set --gesture` is the app's knob drag: a gesture, not an edit each.
+check "bob's \`4s set --gesture\` moves (as the app's drags) reach cat as one op, ending where he did" "1 op; cat has 0.37" py '
+before = len([e for e in run("c", "journal", "--limit", "1000")["entries"] if e["method"] == "param.set"])
+for v in (0.31, 0.33, 0.35, 0.37):
+    run("b", "set", "synth.cutoff", str(v), "--gesture")
+    time.sleep(0.03)
+time.sleep(1.5)
+after = len([e for e in run("c", "journal", "--limit", "1000")["entries"] if e["method"] == "param.set"])
+v = run("c", "get", "synth.cutoff")["value"]
+print("%d op; cat has %s" % (after - before, v))' c
 
 # A knob move stamped by its source plays at t + D: the engine has it on
 # the sample (by the system clock, within 1 ms), and it shows within a

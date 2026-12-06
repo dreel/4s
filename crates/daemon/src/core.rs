@@ -1078,6 +1078,11 @@ impl Core {
     pub fn set_param_by_hand(&mut self, path: &str, value: f64, origin: &str) -> Result<ParamValue, RpcError> {
         let before = self.param_id(path).ok().map(|id| self.params[id].value);
         let set = self.set_param(path, value, origin)?;
+        // On a bridge, a move the jam does not take as performance is an
+        // edit it shows first (`replica_predict`).
+        if !self.perf_player_shared() {
+            self.replica_capture(Request::ParamSet(ParamSetParams { path: path.to_string(), value: set.value, gesture: None }));
+        }
         self.record_move(path, set.value);
         if before != Some(set.value) {
             self.perf_param(path, set.value);
@@ -2673,6 +2678,21 @@ impl Core {
                 ok(ParamListResult { params })
             }
             Request::ParamGet(p) => {
+                let id = self.param_id(&p.path)?;
+                let moving = self.moving.get(&p.path).copied();
+                ok(ParamValue { path: p.path, value: self.params[id].value, moving })
+            }
+            // A knob being turned: performance in a jam (`perf_event`).
+            Request::ParamSet(p) if p.gesture == Some(true) => {
+                let ev = PerfEvent {
+                    t: None,
+                    user: None,
+                    seat: None,
+                    device: Some(origin.to_string()),
+                    kind: PerfKind::Param,
+                    data: PerfData { path: Some(p.path.clone()), value: Some(p.value), ..Default::default() },
+                };
+                self.perf_event(ev, origin, client, Some(user))?;
                 let id = self.param_id(&p.path)?;
                 let moving = self.moving.get(&p.path).copied();
                 ok(ParamValue { path: p.path, value: self.params[id].value, moving })

@@ -213,8 +213,9 @@ Implemented:
   (`kind: "param"`), stamped with when it was played; the authority sends
   players' events to bridges as `perf_event` events, and each replica but
   the source plays them at `t + D`. A knob's moves reach the bridges'
-  state as one op when it is still (a `param.set` stays an edit: one op).
-  On a bridge, set-like edits are shown at once and sent
+  state as one op when it is still (a `param.set` stays an edit: one op;
+  with `gesture: true`, as the app's knob and fader drags send it, it is
+  such a move). On a bridge, set-like edits are shown at once and sent
   on (phase 4, see "Phase 4 as built"): their answer is the bridge's own
   result; a `rollback` event says when one came back with other values.
 

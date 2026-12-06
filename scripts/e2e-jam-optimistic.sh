@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Jamming, phase 4 (RFC 0014): optimistic edits on bridges. An authority
 # and two bridges, each on a simulated 80 ms link (160 ms round trip),
-# driven only through the CLI. A bridge's own set-like edits show and
-# sound at once and converge; a toggle goes up as
+# driven only through the CLI. A bridge's own set-like edits (and its
+# Block presses) show and sound at once and converge; a toggle goes up as
 # a set; a structural edit waits for the authority; a refused edit rolls
 # back; two bridges setting one step end in the authority's order.
 set -euo pipefail
@@ -173,6 +173,38 @@ print(e["params"]["error"], [k["key"] for k in e["params"]["keys"]])
 EOF
 check "and the jam agrees" "agree at seq" agree a b c
 
+# ---- a Block on a bridge -----------------------------------------------------
+check "bob presses a Block pad: the step and its LED are there at once" "step on, LED 1, 1 in flight" py <<'EOF'
+run("b", "pattern", "clear")
+time.sleep(0.6)
+run("b", "midi", "send", "pad", "90", "10", "7F", "--profile", "block")
+steps = kick("b")
+leds = js("b", "controller")["leds"]
+flight = js("b", "jam")["overlay"]
+print("step %s, LED %d, %d in flight" % ("off" if steps[2] == "-" else "on", leds[0][2], flight))
+EOF
+check "it reaches the authority as the step bob set" '"note":36,"on":true,"resolution":24,"step":2' py <<'EOF'
+time.sleep(0.6)
+print([l for l in run("a", "journal").splitlines() if " bob " in l][-1])
+EOF
+check "pressing it again clears it, the same way" "off off off" py <<'EOF'
+run("b", "midi", "send", "pad", "90", "10", "7F", "--profile", "block")
+time.sleep(0.8)
+print(" ".join("off" if kick(d)[2] == "-" else "on" for d in "abc"))
+EOF
+check "bob turns a Block knob: everyone gets the value" "same value everywhere" py <<'EOF'
+page = js("b", "controller")["knob_params"]
+path = page[0]
+was = run("b", "get", path).split("=")[-1].strip()
+# From where the knob is (it picks the value up), then on.
+for v in ("19", "24", "30"):
+    run("b", "midi", "send", "pad", "B0", "01", v, "--profile", "block")
+mine = run("b", "get", path).split("=")[-1].strip()
+assert mine != was, (was, mine)
+time.sleep(1.5)
+vals = {d: run(d, "get", path).split("=")[-1].strip() for d in "abc"}
+print("%s %s -> %s on bob; %s" % (path, was, mine, "same value everywhere" if len(set(vals.values())) == 1 and mine in vals.values() else vals))
+EOF
 # Something to hear, from both bridges at once.
 s b pattern set kick "x---x---x-x-x---" &
 s c pattern set sd "----x-------x---"

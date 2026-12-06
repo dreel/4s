@@ -34,6 +34,8 @@ export function Knob(props: {
   defaultValue: number;
   format?: (v: number) => string;
   onChange: (v: number) => void;
+  /** A double-click back to the default (else `onChange`). */
+  onReset?: (v: number) => void;
   testId?: string;
   size?: number;
   /** Where modulation or automation has it now (a second marker). */
@@ -61,7 +63,7 @@ export function Knob(props: {
       data-value={value}
       data-moving={moving}
       title={`${props.label}: ${fmt(value)}${moving === undefined ? "" : ` (now ${fmt(moving)}: modulated or automated)`}`}
-      onDoubleClick={() => props.onChange(props.defaultValue)}
+      onDoubleClick={() => (props.onReset ?? props.onChange)(props.defaultValue)}
       {...drag}
     >
       <svg width={size} height={size}>

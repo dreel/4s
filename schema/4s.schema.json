@@ -5095,6 +5095,13 @@
       },
       "ParamSetParams": {
         "properties": {
+          "gesture": {
+            "description": "A move of a knob or fader someone is turning (the app's drags): in a\njam it travels as performance (`perf.event` kind `param`): the\nothers take each value at `t + D`, and the authority sends one op\nwhen the gesture ends. Without it, one confirmed edit.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "path": {
             "type": "string"
           },
