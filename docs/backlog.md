@@ -196,7 +196,15 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   cannot start while recording. (7) `scripts/e2e-preview.sh` does not
   cover MIDI input in preview (a mapped edit held, MIDI learn refused, a
   Block-press launch still live) or a held note or lane whose clip was
-  removed; `virtual_block` or `4s midi send` could.
+  removed; `virtual_block` or `4s midi send` could. (8) A bridge's send
+  ends whatever preview is on when its answer comes: if a new project
+  ended the sending one and the player began another meanwhile, the new
+  one is ended too (give a preview an id and end only that one). (9) A
+  held batch is not all or nothing: a failing item leaves the items
+  before it held (put back the changed keys on an error). (10) On an
+  authority, a launch from a Block press in preview runs, is put back,
+  and runs again through `handle_as`: its clients see the launch twice
+  (keep it and journal it instead).
 - (2026-12-05, #75 and #76 gate reviews, left for later) (1) A rollback
   settled inside `replica_apply` is journaled twice: in the
   `replica.rollback` entry and in the op entry's `changes` (take the op's

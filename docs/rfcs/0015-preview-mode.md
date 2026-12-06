@@ -270,6 +270,10 @@ send).
 - `preview.cancel` is refused while a bridge's send is on its way.
 - The in-app assistant may read a preview (`preview.status`) but not
   start, send, or cancel one (`ui/assistant/schema.cjs`).
+- Known limit: an authority in preview writes the held keys' shared
+  values to its engine and back around each other player's change (and
+  a save or a snapshot), which can be heard as a short blip in live
+  play. The backlog has it and the other leftovers.
 - A send refused at the authority keeps the preview. While a bridge's
   send is on its way, new edits are refused rather than held, because
   they would be dropped when it ends.

@@ -227,6 +227,8 @@ Implemented:
   such a move). On a bridge, set-like edits are shown at once and sent
   on (phase 4, see "Phase 4 as built"): their answer is the bridge's own
   result; a `rollback` event says when one came back with other values.
+  A `preview` event carries this daemon's preview status (RFC 0015)
+  whenever it changes: begun, an edit held, a conflict, sent, cancelled.
 
 ## Alternatives considered
 
