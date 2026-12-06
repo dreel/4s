@@ -48,6 +48,52 @@ py() { # py <script> <daemons...>
 import json, os, subprocess, sys, threading, time
 bin, tmp, *ds = sys.argv[1:]
 who = {"a": "ann", "b": "bob", "c": "cat", "s": "sol"}
+class Ws:
+    """One connection to daemon d, as its user (the standard library has
+    no WebSocket client: the handshake and masked text frames by hand)."""
+    def __init__(self, d):
+        import base64, re, socket
+        url = json.load(open(f"{tmp}/{d}/4sd.json"))["url"]
+        host, port = url.split("//")[1].split(":")
+        self.sock = socket.create_connection((host, int(port.split("/")[0])))
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall(f"GET / HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += self.sock.recv(1)
+        assert b" 101 " in head.split(b"\r\n")[0], head
+        self.buf, self.id = b"", 0
+        version = int(re.search(r"PROTOCOL_VERSION: u32 = (\d+)", open("crates/protocol/src/lib.rs").read()).group(1))
+        self.call("session.hello", {"client_name": "e2e", "protocol_version": version, "user": who[d]})
+    def send(self, text):
+        data = text.encode()
+        n = len(data)
+        head = bytes([0x81]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + n.to_bytes(2, "big"))
+        mask = os.urandom(4)
+        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+    def recv(self):
+        def need(k):
+            while len(self.buf) < k:
+                self.buf += self.sock.recv(65536)
+        need(2)
+        n, at = self.buf[1] & 0x7F, 2
+        if n == 126:
+            need(4); n, at = int.from_bytes(self.buf[2:4], "big"), 4
+        elif n == 127:
+            need(10); n, at = int.from_bytes(self.buf[2:10], "big"), 10
+        need(at + n)
+        frame, self.buf = self.buf[at:at + n], self.buf[at + n:]
+        return frame.decode(errors="replace")
+    def call(self, method, params):
+        self.id += 1
+        self.send(json.dumps({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params}))
+        while True:
+            m = json.loads(self.recv())
+            if m.get("id") == self.id:
+                assert "error" not in m, m
+                return m.get("result")
+    def close(self):
+        self.sock.close()
 def run(d, *args):
     env = dict(os.environ, FOURS_DATA_DIR=f"{tmp}/{d}", FOURS_USER=who[d])
     return json.loads(subprocess.check_output([bin, "--json", *args], env=env, stdin=subprocess.DEVNULL))
@@ -79,7 +125,10 @@ py 'print(wait(lambda: all(run(d, "jam")["hash"] == run("a", "jam")["hash"] for 
 # while <watcher> is read as fast as the CLI can. No value shows on the
 # watcher before it was sent plus D; it shows the values in between, not
 # just the last (each shows for 0.15 s, several CLI reads); the last is
-# where it ends.
+# where it ends. A gesture ends when its knob has been still for D +
+# 0.25 s (a MIDI knob has no release), so the moves go from one
+# connection: a CLI process each could take longer than that to start on
+# a slow machine and split the gesture.
 gesture() { # gesture <player> <watcher> <path> <first value>
   py '
 player, watcher, path, base = ds
@@ -94,10 +143,12 @@ th = threading.Thread(target=watch)
 th.start()
 values = [round(base + 0.05 * i, 3) for i in range(12)]
 sent = {}
+ws = Ws(player)
 for v in values:
     sent[v] = time.time()
-    run(player, "perf", str(v), "--param", path)
+    ws.call("perf.event", {"kind": "param", "data": {"path": path, "value": v}})
     time.sleep(0.15)
+ws.close()
 wait(lambda: seen and seen[-1][1] == values[-1], 5)
 time.sleep(0.3)
 stop.append(1)
