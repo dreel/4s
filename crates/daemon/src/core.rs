@@ -2111,11 +2111,15 @@ impl Core {
             });
         };
         let context = self.journal_context(client);
+        let shared = self.preview_shared_in();
         let before = self.doc();
         let mut skipped = plan.skipped;
         let applied = self.apply_sets(&plan.sets, origin);
         let mut changes = journal::diff(&before, &self.doc());
         self.preview_absorb(&mut changes, user, origin);
+        if shared {
+            self.preview_shared_out();
+        }
         let method = if redo { "history.redo" } else { "history.undo" };
         let entry = |seq: u64, changes: Vec<Change>, error: Option<String>| JournalEntry {
             seq,
@@ -2587,7 +2591,10 @@ impl Core {
         // A project load or new replaces everything and starts a fresh history.
         let fresh = matches!(req, Request::ProjectNew(_) | Request::ProjectLoad(_) | Request::ProjectImport(_));
         let context = self.journal_context(client);
-        let before = (!fresh && self.changes_doc(&req, client)).then(|| self.doc());
+        let changes_doc = !fresh && self.changes_doc(&req, client);
+        // In preview, the request runs on the shared state (RFC 0015).
+        let shared = changes_doc && self.preview_shared_in();
+        let before = changes_doc.then(|| self.doc());
         // Taken first, so a segment this request starts begins after it.
         let seq = self.journal.next_seq();
         self.in_request = before.is_some();
@@ -2600,6 +2607,9 @@ impl Core {
         // In preview, another player's change to a held key: its shared
         // value is what changed (the held one keeps showing).
         self.preview_absorb(&mut changes, &user, origin);
+        if shared {
+            self.preview_shared_out();
+        }
         if fresh && result.is_ok() {
             for u in self.history.clear() {
                 self.emit_history(&u, origin);

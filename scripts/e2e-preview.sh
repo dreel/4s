@@ -235,6 +235,18 @@ until(lambda: get("b", "mixer.1.volume") == 0.9)
 until(lambda: js("a", "preview")["conflicts"])
 print("bob %s; ann %s, %s" % (get("b", "mixer.1.volume"), get("a", "mixer.1.volume"), [l.strip() for l in run("a", "preview").splitlines() if "CONFLICT" in l][0].split("  ")[-1]))
 EOF
+check "bob's step toggle runs on the shared step, not ann's held accent" "shared: on (bob on, cat on); ann: accent, CONFLICT" py <<'EOF'
+run("a", "pattern", "step", "snare", "3", "accent")
+run("b", "pattern", "toggle", "snare", "3")
+def step(d):
+    line = [l for l in run(d, "pattern", "show", "snare").splitlines() if "snare" in l][-1]
+    return line.split("snare", 1)[1].replace(" ", "").replace("|", "")[2]
+until(lambda: step("c") != "-")
+until(lambda: len(js("a", "preview")["conflicts"]) > 1)
+lv = {"x": "on", "X": "accent", "-": "off"}
+conf = any(c["key"].startswith("event:drums.1.") and c["by"] == "bob" for c in js("a", "preview")["conflicts"])
+print("shared: %s (bob %s, cat %s); ann: %s, %s" % (lv.get(step("c")), lv.get(step("b")), lv.get(step("c")), lv.get(step("a")), "CONFLICT" if conf else "no conflict %s" % js("a", "preview")["conflicts"]))
+EOF
 check "the jam agrees (the authority hashes the shared state)" "agree at seq" agree a b c
 start d --join "$URL" --sim-network 40,0,0
 check "a bridge joining while ann previews gets the shared state" "dan 0.9" py <<'EOF'

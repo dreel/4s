@@ -246,10 +246,18 @@ send).
 - In the app, held and conflicted marks are on parameter knobs
   (`data-held`, `data-conflicted`). Steps, notes, and faders show only
   in the banner's counts for now.
+- An authority in preview runs every other request that may change
+  state on the shared state: the held keys show their shared values
+  while it runs (`preview_shared_in` / `preview_shared_out`), so a
+  bridge's step toggle, quantize, or relative knob move acts on what
+  everyone else sees, not on the held values.
+- A bridge that gets a new snapshot (a resync) re-flags its conflicts
+  against it and shows the held values again. A preview is not kept
+  across a daemon restart.
 - A send refused at the authority keeps the preview. While a bridge's
   send is on its way, new edits are refused rather than held, because
   they would be dropped when it ends.
-- Tests: `scripts/e2e-preview.sh` (35 checks, solo and in a jam) and
+- Tests: `scripts/e2e-preview.sh` (36 checks, solo and in a jam) and
   `ui/e2e/preview.spec.ts` (`ui/test-results/preview.png` shows the
   banner with a conflicted knob).
 

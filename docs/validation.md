@@ -123,7 +123,8 @@ preview is held on the authority. A send is one journal entry and one
 undo step (the undo takes all of it back, bit for bit), and everyone then
 renders what the sender heard. A cancel restores the shared state. A
 send whose instrument was removed meanwhile is refused whole and keeps
-the preview. An authority in preview holds its own edits, and a bridge
+the preview. An authority in preview holds its own edits, a bridge's step toggle
+there acts on the shared step (not the held accent), and a bridge
 that joins then gets the shared state. `ui/e2e/preview.spec.ts` drives the
 banner, a held and then conflicted knob, send, and cancel in the app.
 

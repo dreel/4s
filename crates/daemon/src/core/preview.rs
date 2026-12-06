@@ -106,6 +106,30 @@ impl Core {
         }
     }
 
+    /// An authority in preview, before another request that may change
+    /// state: show the shared values of the held keys, so the request
+    /// reads and changes what everyone else sees (a step toggle, a
+    /// quantize, a relative knob move), not this player's held values.
+    /// Whether it did; then `preview_shared_out` after.
+    pub(super) fn preview_shared_in(&mut self) -> bool {
+        let Some(base) = self.preview.as_ref().filter(|p| !p.held.is_empty()).map(|p| p.base.clone().into_iter().collect::<Vec<_>>())
+        else {
+            return false;
+        };
+        let _ = self.apply_sets(&base, "preview");
+        true
+    }
+
+    /// After `preview_shared_in`: the held values show again.
+    pub(super) fn preview_shared_out(&mut self) {
+        let Some(held) = self.preview.as_ref().map(|p| p.held.clone().into_iter().collect::<Vec<_>>()) else {
+            return;
+        };
+        if !held.is_empty() {
+            let _ = self.apply_sets(&held, "preview");
+        }
+    }
+
     /// Run `f` on the shared state (a save, a snapshot for a bridge): the
     /// held keys show their shared values meanwhile.
     pub(super) fn with_shared<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
