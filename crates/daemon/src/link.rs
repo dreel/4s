@@ -787,7 +787,9 @@ impl Session<'_> {
         let mut early: Vec<ReplicaOp> = Vec::new();
         let mut held_back: Vec<crate::core::Up> = Vec::new();
         // Others' events that arrive before the follow is answered.
-        let mut early_perf: Vec<PerfEvent> = Vec::new();
+        // (With each one's event seq: the follow's answer says up to which
+        // its held notes include them.)
+        let mut early_perf: Vec<(u64, PerfEvent)> = Vec::new();
         // Requests not yet answered go again: the authority runs an op once.
         for (p, _) in self.waiting.iter() {
             let op = p.op.clone();
@@ -867,12 +869,19 @@ impl Session<'_> {
                                     .map_err(|e| format!("follow: {}", e.message))
                                     .and_then(|r| serde_json::from_value(r).map_err(|e| format!("follow: {e}")))?;
                                 let mut c = self.core.lock().unwrap();
+                                let events = r.events;
                                 let caught = c.replica_caught_up(r, ORIGIN) && early.drain(..).all(|op| c.replica_apply(&op, ORIGIN));
                                 early.clear();
                                 following = !caught;
                                 if caught {
-                                    for ev in early_perf.drain(..) {
-                                        c.perf_remote(ev, None);
+                                    // Only those after the answer's held notes: an
+                                    // earlier one is in them (and its note-off may
+                                    // have been lost as the authority's forwarding
+                                    // started again).
+                                    for (seq, ev) in early_perf.drain(..) {
+                                        if seq > events {
+                                            c.perf_remote(ev, None);
+                                        }
                                     }
                                     for up in held_back.drain(..) {
                                         if let Some(ev) = c.perf_stamped(up) {
@@ -954,7 +963,7 @@ impl Session<'_> {
                             Some("perf_event") => {
                                 let Ok(ev) = serde_json::from_value::<PerfEvent>(event["event"].clone()) else { continue };
                                 if following {
-                                    early_perf.push(ev);
+                                    early_perf.push((v["params"]["seq"].as_u64().unwrap_or(u64::MAX), ev));
                                     continue;
                                 }
                                 self.core.lock().unwrap().perf_remote(ev, None);

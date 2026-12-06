@@ -374,7 +374,7 @@ impl Core {
             ),
         };
         let held = self.held_notes(Some(follower));
-        Ok(ReplicaFollowResult { epoch, seq: self.replica.seq, hash, snapshot, ops: ops.unwrap_or_default(), held })
+        Ok(ReplicaFollowResult { epoch, seq: self.replica.seq, hash, snapshot, ops: ops.unwrap_or_default(), held, events: self.seq })
     }
 
     /// Start sending ops (the first follow or bridged request).
