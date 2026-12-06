@@ -68,4 +68,16 @@ last_perf: PerfPlayed | null,
 /**
  * The notes held here for players (keys down), by user and device.
  */
-held: Array<HeldNote>, };
+held: Array<HeldNote>, 
+/**
+ * Where the song is, as the time it was (or would have been) at tick
+ * 0 at the tempo now, on the authority's clock: from the engine's
+ * last step report, exact (none while stopped). Equal on every
+ * replica playing in step.
+ */
+song_zero: number | null, 
+/**
+ * Timed transport changes (a restart, a locate, a stop) that reached
+ * this bridge after their time: it jumped onto the beat instead.
+ */
+late_changes: number, };

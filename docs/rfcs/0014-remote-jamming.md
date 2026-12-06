@@ -607,7 +607,8 @@ Clock and transport (`crates/daemon/src/clock.rs`,
   from then (`BeatGrid`: beat `beat` at `from`, `tempo`, the song tick as
   `beat * PPQ + shift`, bar lines from `bar`); the timing is not part of
   the replicated state, so the hash does not change. A play while
-  playing (a restart) is an op with timing and no keys. A tempo change
+  playing (a restart) is an op with timing and no keys, and so is a
+  locate while playing to where the song last located. A tempo change
   while stopped carries its time too, so a bridge sets the synced LFOs'
   beat clock where the authority's is.
 - **A bridge** applies a timed change at its local sample for `at`. One
@@ -621,7 +622,14 @@ Clock and transport (`crates/daemon/src/clock.rs`,
   applies timed commands in time order), so a stop or locate that
   arrives before a jump's start is not overtaken by it. A snapshot while
   playing (a resync) leaves a bridge that is on the beat playing. The
-  song's end stops each engine at once, unscheduled.
+  song's end stops each engine at once, unscheduled. A locate lands the
+  song on the tick nearest its sample (a bridge's ticks fall a sample
+  either side of the authority's bar line, which otherwise put it a
+  tick, 5 ms, behind). `4s clock` counts the timed changes that arrived
+  late (`late_changes`) and gives where the song is, exactly
+  (`song_zero`: when it was at tick 0 at the tempo now, on the
+  authority's clock, from the engine's last step), which the e2e
+  compares across replicas instead of reading ticks through the CLI.
 - **The PLL.** On each beat a bridge's sequencer plays, it compares the
   local time (put on the authority's clock) with when the authority's
   beat clock says that beat is, and runs its sequencer and beat clock

@@ -578,6 +578,11 @@ impl Core {
         if playing.is_none() && self.playing && op.timing.is_some() && matches!(op.method.as_str(), "transport.play" | "transport.record") {
             playing = Some(true);
         }
+        // So does a locate to where the song last located: it jumps there
+        // again, at its time.
+        if locate.is_none() && self.playing && op.timing.is_some() && op.method == "transport.locate" {
+            locate = Some(self.locate);
+        }
         if let Some(t) = op.timing {
             self.timing_from_op(&t, tempo);
         }
