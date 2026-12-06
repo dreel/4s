@@ -63,6 +63,24 @@ pub async fn serve(
         });
     }
     let clock = core.lock().unwrap().session_clock();
+    {
+        // The authority's clock moving at once reaches its bridges at once.
+        let (core, jam, clock) = (core.clone(), jam.clone(), clock.clone());
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_millis(20));
+            let mut last = clock.shift();
+            loop {
+                every.tick().await;
+                let shift = clock.shift();
+                if shift != last {
+                    last = shift;
+                    if jam.has_peers() {
+                        core.lock().unwrap().clock_shifted(shift);
+                    }
+                }
+            }
+        });
+    }
     let daemon = Arc::new(Daemon { info, shutdown, started: std::time::Instant::now(), jam, clock });
     loop {
         let (stream, addr) = match listener.accept().await {
