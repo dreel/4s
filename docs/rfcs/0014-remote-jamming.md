@@ -484,6 +484,7 @@ New methods (each with a CLI command, per API parity):
 | `replica.leave` | `4s jam leave` | Back to being its own authority, keeping the current state. |
 | `replica.status` | `4s jam` | Role, authority, seq, hash agreement, clock offset, pending ops. |
 | `replica.resync` | `4s jam resync` | Force a fresh snapshot. |
+| `replica.hold` | `4s jam hold [--off]` | Tests, on a `--sim-network` bridge: hold the link's messages both ways, then release them in order. |
 | `clock.ping` | `4s clock` | Offset/RTT exchange; the CLI prints the estimate. |
 | `perf.event` | `4s perf C3 --at <t>` | A timestamped live event (also used by `4s render --input`). |
 | `jam.delay` | `4s jam delay 40ms` | The session's playout delay `D`, an authority op. |
@@ -571,8 +572,10 @@ open (`crates/daemon/src/core/replica.rs`, `crates/daemon/src/link.rs`):
   clients sit, and that RTT. On a bridge it asks the authority.
 - **Testing**: `4sd --sim-network delay,jitter,loss` (and `4s daemon start
   --sim-network`) delays each message on the link and drops the
-  connection on a lost one. `scripts/e2e-jam.sh` runs an authority and two
-  bridges.
+  connection on a lost one; `4s jam hold` (`replica.hold`) holds its
+  messages both ways until `--off`, so a test can look while an edit is
+  in flight without racing the link. `scripts/e2e-jam.sh` runs an
+  authority and two bridges.
 
 ### Phase 3 as built
 

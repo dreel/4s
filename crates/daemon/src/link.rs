@@ -136,6 +136,9 @@ impl Dice {
 pub struct Jam {
     link: Mutex<Option<Link>>,
     sim: Option<SimNet>,
+    /// `replica.hold` (tests, on a simulated network): the link's messages
+    /// both ways wait while this is set.
+    hold: watch::Sender<bool>,
     next_op: AtomicU64,
     /// Unique to this daemon process, so op ids never repeat.
     instance: String,
@@ -149,6 +152,7 @@ impl Jam {
         Arc::new(Self {
             link: Mutex::new(None),
             sim,
+            hold: watch::channel(false).0,
             next_op: AtomicU64::new(1),
             instance: format!("{:x}.{:x}", std::process::id(), nanos),
             peers: Mutex::new(BTreeMap::new()),
@@ -180,7 +184,17 @@ impl Jam {
             let (confirmed_tx, confirmed) = watch::channel(0);
             let status = Arc::new(Mutex::new(LinkStatus::default()));
             let task =
-                tokio::spawn(run(core.clone(), url.clone(), token, rx, perf_rx, confirmed_tx, status.clone(), self.sim));
+                tokio::spawn(run(
+                core.clone(),
+                url.clone(),
+                token,
+                rx,
+                perf_rx,
+                confirmed_tx,
+                status.clone(),
+                self.sim,
+                self.hold.subscribe(),
+            ));
             *link = Some(Link { url: url.clone(), ctl, confirmed, status, task });
         }
         tracing::info!("joining the jam at {url}");
@@ -218,8 +232,22 @@ impl Jam {
         Ok(self.status(core))
     }
 
+    /// `replica.hold`: on a simulated network (`4sd --sim-network`), hold
+    /// every message the link sends or receives until released, then
+    /// deliver them in order. Tests use it to have an edit in flight, or
+    /// another's op not here yet, for as long as they look.
+    pub fn hold(&self, core: &Shared, on: bool) -> Result<ReplicaInfo, RpcError> {
+        if self.sim.is_none() {
+            return Err(RpcError::failed("holding the link is for testing on a simulated network (4sd --sim-network)"));
+        }
+        self.hold.send_replace(on);
+        tracing::info!("jam link {}", if on { "held" } else { "released" });
+        Ok(self.status(core))
+    }
+
     pub fn status(&self, core: &Shared) -> ReplicaInfo {
         let mut info = core.lock().unwrap().replica_info();
+        info.held = *self.hold.borrow();
         if let Some(l) = &*self.link.lock().unwrap() {
             let s = l.status.lock().unwrap();
             info.url = Some(l.url.clone());
@@ -385,12 +413,21 @@ async fn run(
     confirmed: watch::Sender<u64>,
     status: Arc<Mutex<LinkStatus>>,
     sim: Option<SimNet>,
+    hold: watch::Receiver<bool>,
 ) {
     let mut dice = Dice::new();
     let mut waiting: Vec<(ReplicaSubmitParams, Option<Reply<ReplicaSubmitResult>>)> = Vec::new();
     let mut backoff = Duration::from_millis(250);
     loop {
-        let mut s = Session { core: &core, confirmed: &confirmed, status: &status, waiting: &mut waiting, sim, dice: &mut dice };
+        let mut s = Session {
+            core: &core,
+            confirmed: &confirmed,
+            status: &status,
+            waiting: &mut waiting,
+            sim,
+            hold: hold.clone(),
+            dice: &mut dice,
+        };
         match s.run(&url, token.as_deref(), &mut ctl, &mut perf, &mut backoff).await {
             Ok(()) => return,
             Err(e) => {
@@ -443,6 +480,7 @@ struct Session<'a> {
     status: &'a Mutex<LinkStatus>,
     waiting: &'a mut Vec<(ReplicaSubmitParams, Option<Reply<ReplicaSubmitResult>>)>,
     sim: Option<SimNet>,
+    hold: watch::Receiver<bool>,
     dice: &'a mut Dice,
 }
 
@@ -514,19 +552,23 @@ type Incoming = Result<Message, tokio_tungstenite::tungstenite::Error>;
 fn wire(
     ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     sim: Option<SimNet>,
+    hold: watch::Receiver<bool>,
 ) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<Incoming>, oneshot::Receiver<()>, Tasks) {
     let (mut sink, mut source) = ws.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let (in_tx, in_rx) = mpsc::unbounded_channel::<Incoming>();
     // Fired once the socket is closed (everything sent before is out).
     let (closed_tx, closed) = oneshot::channel();
+    let hold_out = hold.clone();
     let writer = tokio::spawn(async move {
         let (mut dice, mut last) = (Dice::new(), tokio::time::Instant::now());
         // Stamped when sent, then held for the network's delay.
         let (delayed_tx, mut delayed) = mpsc::unbounded_channel::<(tokio::time::Instant, String)>();
+        let mut held = hold_out;
         let deliver = tokio::spawn(async move {
             while let Some((at, text)) = delayed.recv().await {
                 sleep_until_precisely(at).await;
+                let _ = held.wait_for(|h| !*h).await;
                 if sink.send(Message::text(text)).await.is_err() {
                     break;
                 }
@@ -547,9 +589,11 @@ fn wire(
         let (mut dice, mut last) = (Dice::new(), tokio::time::Instant::now());
         let (delayed_tx, mut delayed) = mpsc::unbounded_channel::<(tokio::time::Instant, Incoming)>();
         let in_tx2 = in_tx.clone();
+        let mut held = hold;
         let deliver = tokio::spawn(async move {
             while let Some((at, m)) = delayed.recv().await {
                 sleep_until_precisely(at).await;
+                let _ = held.wait_for(|h| !*h).await;
                 if in_tx2.send(m).is_err() {
                     break;
                 }
@@ -581,7 +625,7 @@ impl Session<'_> {
             .await
             .map_err(|_| "connect timed out".to_string())?
             .map_err(|e| format!("connect: {e}"))?;
-        let (sink, mut source, mut closed, _tasks) = wire(ws, self.sim);
+        let (sink, mut source, mut closed, _tasks) = wire(ws, self.sim, self.hold.clone());
         let mut ob = Outbox::default();
         let (user, clock) = {
             let c = self.core.lock().unwrap();

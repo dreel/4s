@@ -225,7 +225,7 @@ async fn handle_text(
 
     let result = match req {
         Request::Hello(p) => hello(core, conn, token, p),
-        r if !conn.local && matches!(r.kind(), Method::ReplicaJoin | Method::ReplicaLeave | Method::ReplicaResync) => {
+        r if !conn.local && matches!(r.kind(), Method::ReplicaJoin | Method::ReplicaLeave | Method::ReplicaResync | Method::ReplicaHold) => {
             Err(RpcError::failed("only a client on this machine can change its place in a jam"))
         }
         Request::EventsSubscribe(p) => Ok(subscribe(core, conn, tx, p)),
@@ -254,6 +254,7 @@ async fn handle_text(
         }
         Request::ReplicaLeave(_) => daemon.jam.leave(core).await.map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaResync(_) => daemon.jam.resync(core).map(|i| serde_json::to_value(i).unwrap()),
+        Request::ReplicaHold(p) => daemon.jam.hold(core, p.on).map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaFollow(p) => follow(core, daemon, conn, tx, p),
         Request::ReplicaSubmit(p) => {
             let client = format!("bridge:{}/{}", conn.id, p.client);

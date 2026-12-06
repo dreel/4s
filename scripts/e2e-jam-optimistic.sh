@@ -5,6 +5,11 @@
 # Block presses) show and sound at once and converge; a toggle goes up as
 # a set; a structural edit waits for the authority; a refused edit rolls
 # back; two bridges setting one step end in the authority's order.
+#
+# Nothing here reads inside a timing window: where a check needs an edit
+# still in flight, or another's op not yet arrived, the bridge's link is
+# held (`4s jam hold`, a simulated network's test switch) while it looks,
+# and where it needs something to have arrived, it waits until it has.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v cargo >/dev/null || export PATH="$HOME/.cargo/bin:$PATH"
@@ -42,6 +47,17 @@ def run(d, *args):
     return subprocess.run([bin, *args], env=env, capture_output=True, text=True).stdout.strip()
 def js(d, *args):
     return json.loads(run(d, "--json", *args))
+def hold(d, on=True):
+    """Hold (or release) bridge d's link: nothing goes up or comes down."""
+    assert js(d, "jam", "hold", *([] if on else ["--off"]))["held"] == on
+def until(pred, secs=20):
+    """Wait until pred() is true (or the time is up); its last value."""
+    end = time.time() + secs
+    while True:
+        v = pred()
+        if v or time.time() > end:
+            return v
+        time.sleep(0.1)
 def kick(d):
     """The kick's steps on daemon d: x on, X accent, - off."""
     line = [l for l in run(d, "pattern", "show", "kick").splitlines() if l.strip().startswith("kick")][0]
@@ -90,40 +106,49 @@ check "everyone has the authority's project" "agree at seq" agree a b c
 
 # ---- a bridge's own edit: at once, before the authority has it -------------
 check "bob reads his own edit at once, while it is still on its way" "read 0.2 with 1 in flight; ann has 0.8" py <<'EOF'
+hold("b")
 run("b", "set", "drums.kick.level", "0.2")
 got = run("b", "get", "drums.kick.level").split("=")[-1].strip()
 flight = js("b", "jam")["overlay"]
 ann = run("a", "get", "drums.kick.level").split("=")[-1].strip()
+hold("b", False)
 print("read %s with %d in flight; ann has %s" % (got, flight, ann))
 EOF
 check "and it reaches everyone" "agree at seq" agree a b c
 check "ann and cat have it too" "drums.kick.level = 0.2" on c get drums.kick.level
 check "bob hears his pattern at once (a render before the authority has it)" "4 kicks with 1 in flight" py <<'EOF'
+hold("b")
 run("b", "pattern", "set", "kick", "x---x---x---x---")
 flight = js("b", "jam")["overlay"]
 r = js("b", "render", "--bars", "1", "--out", "renders/now.wav")
+hold("b", False)
 kicks = [t for t in r["triggers"] if t.get("voice") == "kick"]
 print("%d kicks with %d in flight" % (len(kicks), flight))
 EOF
 check "a toggle goes up as the set bob saw" '"level":1,"step":5,"voice":"kick"' py <<'EOF'
+bobs = lambda: len([e for e in js("a", "journal", "--limit", "1000")["entries"] if e["user"] == "bob"])
+n = bobs()
 run("b", "pattern", "toggle", "kick", "6")
-time.sleep(0.6)
+until(lambda: bobs() > n)
 mine = [l for l in run("a", "journal").splitlines() if " bob " in l]
 print(mine[-1])
 EOF
 
 # ---- structure waits for the authority --------------------------------------
 check "an instrument bob adds waits for the authority (pending meanwhile)" "pending 1, not here yet; done after" py <<'EOF'
+# Held once bob's bridge has it pending, so it is on its way while he
+# looks; the command answers only after the release, a round trip later.
 env = dict(os.environ, FOURS_DATA_DIR=f"{tmp}/b", FOURS_USER="bob")
-t0 = time.time()
+hold("b")
 p = subprocess.Popen([bin, "instrument", "add", "poly", "--id", "keys"], env=env, stdout=subprocess.DEVNULL)
-time.sleep(0.05)
-st = js("b", "jam")
+st = until(lambda: (lambda st: st if st["pending"] else None)(js("b", "jam")), 10) or js("b", "jam")
 here = "keys" in run("b", "instrument", "list")
+answered = p.poll() is not None
+t0 = time.time()
+hold("b", False)
 p.wait()
 took = time.time() - t0
-print("pending %d, %s; done after %.0f ms" % (st["pending"], "already here" if here else "not here yet", took * 1000))
-assert took >= 0.16, took
+print("pending %d, %s; %s" % (st["pending"], "already here" if here else "not here yet", "ANSWERED WHILE HELD" if answered else "done after the release (%.0f ms)" % (took * 1000)))
 EOF
 check "and then it is everywhere" "agree at seq" agree a b c
 
@@ -139,47 +164,45 @@ check "and it reaches everyone" "agree at seq" agree a b c
 s b set transport.tempo 120
 
 # ---- two bridges set one step ----------------------------------------------
-# cat sets it first; bob 60 ms later. The authority orders cat's, then
-# bob's, so bob's wins everywhere. On bob's bridge cat's op arrives while
-# his own edit is in flight (the check makes sure they overlapped): he
-# keeps seeing his own (no flicker).
+# cat sets it first, then bob. The authority orders cat's, then bob's, so
+# bob's wins everywhere. On bob's bridge cat's op arrives while his own
+# edit is in flight: he keeps seeing his own (no flicker). Bob's link is
+# held from before cat's edit until he has made his, so that is how they
+# meet however long the CLI takes: cat's op waits on his bridge, and his
+# edit waits to go up until cat's is on the authority.
 check "cat and bob set one step: the authority orders cat's, then bob's" "cat accent, then bob off" py <<'EOF'
-# Bob's edit has to be shown on his bridge before cat's op reaches it: he
-# sets the step after cat, within one link delay each way of her. Bob's
-# edit reaches the authority at least 80 ms after he made it and cat's op
-# reaches bob 80 ms after the authority has it, so they overlapped when
-# the authority has bob's within 160 ms of cat's (140, for margin). The
-# CLI's start-up varies on a loaded machine: a pair that did not overlap
-# is tried again on the next step.
-envs = {d: dict(os.environ, FOURS_DATA_DIR=f"{tmp}/{d}", FOURS_USER=who[d]) for d in "bc"}
-for step in range(9, 15):
-    # On first everywhere, so bob's "off" changes it (an edit that changes
-    # nothing holds no key).
-    run("a", "pattern", "step", "kick", str(step), "on")
-    time.sleep(0.5)
-    pc = subprocess.Popen([bin, "pattern", "step", "kick", str(step), "accent"], env=envs["c"], stdout=subprocess.DEVNULL)
-    time.sleep(0.06)
-    pb = subprocess.Popen([bin, "pattern", "step", "kick", str(step), "off"], env=envs["b"], stdout=subprocess.DEVNULL)
-    pc.wait(); pb.wait()
-    time.sleep(0.8)
-    es = [e for e in js("a", "journal", "--limit", "1000")["entries"] if e["method"] == "pattern.set_step" and e["params"].get("step") == step - 1]
-    order = ["%s %s" % (e["user"], "accent" if e["params"].get("level") == 2 else "off") for e in es[-2:]]
-    gap = es[-1]["time"] - es[-2]["time"] if len(es) >= 2 else 9
-    if order == ["cat accent", "bob off"] and gap < 0.14:
-        break
+step = 9
+# On first everywhere, so bob's "off" changes it (an edit that changes
+# nothing holds no key).
+run("a", "pattern", "step", "kick", str(step), "on")
+until(lambda: all(kick(d)[step - 1] != "-" for d in "bc"))
+es = lambda: [e for e in js("a", "journal", "--limit", "1000")["entries"] if e["method"] == "pattern.set_step" and e["params"].get("step") == step - 1]
+n = len(es())
+hold("b")
+run("c", "pattern", "step", "kick", str(step), "accent")
+assert until(lambda: len(es()) > n, 10), "cat's edit never reached the authority"
+run("b", "pattern", "step", "kick", str(step), "off")
+shown = kick("b")[step - 1]
+hold("b", False)
+until(lambda: len(es()) > n + 1, 10)
 open(f"{tmp}/conflict-step", "w").write(str(step - 1))
-print(", then ".join(order) + " (%.0f ms apart, step %d)" % (gap * 1000, step))
+order = ["%s %s" % (e["user"], "accent" if e["params"].get("level") == 2 else "off") for e in es()[-2:]]
+print(", then ".join(order) + " (bob showed %s while held)" % ("off" if shown == "-" else shown))
 EOF
 check "it ends off everywhere" "off off off" py <<'EOF'
 i = int(open(f"{tmp}/conflict-step").read())
+until(lambda: all(kick(d)[i] == "-" for d in "abc"), 10)
 print(" ".join("off" if kick(d)[i] == "-" else "on" for d in "abc"))
 EOF
 check "bob never showed cat's value: her op changed nothing on his bridge" "cat's op on bob's bridge: no change" py <<'EOF'
-lines = [l for l in run("b", "journal").splitlines() if " cat " in l and "pattern.set_step" in l]
+# (Once bob's own edit is confirmed: cat's op, ordered before it, is in.)
+until(lambda: js("b", "jam")["overlay"] == 0, 10)
+lines = [l for l in run("b", "journal", "--limit", "1000").splitlines() if " cat " in l and "pattern.set_step" in l]
 print("cat's op on bob's bridge: %s" % ("no change" if "->" not in lines[-1] else lines[-1]))
 EOF
 check "cat saw her own value, then bob's" "bob's op on cat's bridge: -> event" py <<'EOF'
-lines = [l for l in run("c", "journal").splitlines() if " bob " in l and "pattern.set_step" in l]
+until(lambda: js("c", "jam")["overlay"] == 0, 10)
+lines = [l for l in run("c", "journal", "--limit", "1000").splitlines() if " bob " in l and "pattern.set_step" in l]
 print("bob's op on cat's bridge: %s" % lines[-1][lines[-1].index("->"):])
 EOF
 check "that is no rollback (bob's edit came last; cat's was ordered as made)" "rolled back 0" on c jam
@@ -187,10 +210,12 @@ check "and the jam agrees" "agree at seq" agree a b c
 
 # ---- a refused edit rolls back ----------------------------------------------
 check "ann removes the bass while bob's cutoff is on its way: it is refused there" "rolled back 1" py <<'EOF'
+# Held, so the removal is on the authority before bob's edit gets there.
+hold("b")
 run("b", "set", "bass.cutoff", "0.9")
 run("a", "instrument", "rm", "bass")
-time.sleep(0.8)
-st = js("b", "jam")
+hold("b", False)
+st = until(lambda: (lambda st: st if st["rollbacks"] else None)(js("b", "jam")), 10) or js("b", "jam")
 print("rolled back %d" % st["rollbacks"])
 EOF
 check "bob's journal says what was rolled back, and why" "replica.rollback" py <<'EOF'
@@ -205,20 +230,22 @@ check "and the jam agrees" "agree at seq" agree a b c
 # ---- a Block on a bridge -----------------------------------------------------
 check "bob presses a Block pad: the step and its LED are there at once" "step on, LED 1, 1 in flight" py <<'EOF'
 run("b", "pattern", "clear")
-time.sleep(0.6)
+until(lambda: js("b", "jam")["overlay"] == 0 and all(set(kick(d)) == {"-"} for d in "ab"))
+hold("b")
 run("b", "midi", "send", "pad", "90", "10", "7F", "--profile", "block")
 steps = kick("b")
 leds = js("b", "controller")["leds"]
 flight = js("b", "jam")["overlay"]
+hold("b", False)
 print("step %s, LED %d, %d in flight" % ("off" if steps[2] == "-" else "on", leds[0][2], flight))
 EOF
 check "it reaches the authority as the step bob set" '"note":36,"on":true,"resolution":24,"step":2' py <<'EOF'
-time.sleep(0.6)
+until(lambda: kick("a")[2] != "-")
 print([l for l in run("a", "journal").splitlines() if " bob " in l][-1])
 EOF
 check "pressing it again clears it, the same way" "off off off" py <<'EOF'
 run("b", "midi", "send", "pad", "90", "10", "7F", "--profile", "block")
-time.sleep(0.8)
+until(lambda: js("b", "jam")["overlay"] == 0 and all(kick(d)[2] == "-" for d in "abc"))
 print(" ".join("off" if kick(d)[2] == "-" else "on" for d in "abc"))
 EOF
 check "bob turns a Block knob: everyone gets the value" "same value everywhere" py <<'EOF'
@@ -230,17 +257,22 @@ for v in ("19", "24", "30"):
     run("b", "midi", "send", "pad", "B0", "01", v, "--profile", "block")
 mine = run("b", "get", path).split("=")[-1].strip()
 assert mine != was, (was, mine)
-time.sleep(1.5)
-vals = {d: run(d, "get", path).split("=")[-1].strip() for d in "abc"}
+vals = lambda: {d: run(d, "get", path).split("=")[-1].strip() for d in "abc"}
+until(lambda: set(vals().values()) == {mine})
+vals = vals()
 print("%s %s -> %s on bob; %s" % (path, was, mine, "same value everywhere" if len(set(vals.values())) == 1 and mine in vals.values() else vals))
 EOF
 check "a CC bob mapped to the tempo goes up as a param.set, not shown first" "120 at once; 161.1 everywhere after" py <<'EOF'
 run("b", "cc", "map", "pad", "21", "transport.tempo", "--no-pickup")
-time.sleep(0.5)
+until(lambda: js("b", "jam")["overlay"] == 0 and js("b", "jam")["pending"] == 0)
+# Held: the tempo cannot come back before bob reads it.
+hold("b")
 run("b", "midi", "send", "pad", "B0", "15", "40")
 now = float(run("b", "get", "transport.tempo").split("=")[-1])
-time.sleep(1.0)
-vals = {round(float(run(d, "get", "transport.tempo").split("=")[-1]), 1) for d in "abc"}
+hold("b", False)
+tempo = lambda: {round(float(run(d, "get", "transport.tempo").split("=")[-1]), 1) for d in "abc"}
+until(lambda: tempo() == {161.1})
+vals = tempo()
 print("%g at once; %s" % (now, "%g everywhere after" % vals.pop() if len(vals) == 1 else vals))
 EOF
 s b cc unmap pad 21

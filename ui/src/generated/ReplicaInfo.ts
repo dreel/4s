@@ -56,4 +56,9 @@ error: string | null,
  * authority schedules transport changes, and how late other replicas
  * play a player's live events.
  */
-delay_ms: number, };
+delay_ms: number, 
+/**
+ * A bridge's link is held (`replica.hold`, tests on a simulated
+ * network): nothing goes up or comes down until it is released.
+ */
+held: boolean, };

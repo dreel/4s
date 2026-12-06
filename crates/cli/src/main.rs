@@ -851,6 +851,16 @@ enum JamCmd {
     Leave,
     /// Take a fresh snapshot from the authority.
     Resync,
+    /// Testing, on a bridge started with `--sim-network`: hold every
+    /// message its link sends or receives until `4s jam hold --off`, then
+    /// deliver them in order (an edit stays in flight, another's op stays
+    /// away, for as long as a test looks).
+    #[command(hide = true)]
+    Hold {
+        /// Release what is held.
+        #[arg(long)]
+        off: bool,
+    },
     /// Debugging: follow this daemon as a bridge would, and print the
     /// snapshot or the ops since a seq.
     #[command(hide = true)]
@@ -2145,6 +2155,7 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
             }),
             Some(JamCmd::Leave) => Request::ReplicaLeave(e),
             Some(JamCmd::Resync) => Request::ReplicaResync(e),
+            Some(JamCmd::Hold { off }) => Request::ReplicaHold(ReplicaHoldParams { on: !*off }),
             Some(JamCmd::Follow { since, epoch }) => {
                 Request::ReplicaFollow(ReplicaFollowParams { epoch: epoch.clone(), since: *since })
             }
@@ -2781,7 +2792,7 @@ fn print_jam(i: &ReplicaInfo) {
     };
     println!("seq {}  hash {}{check}", i.seq, i.hash);
     if i.role == Role::Bridge {
-        println!("pending {}  resyncs {}", i.pending, i.resyncs);
+        println!("pending {}  resyncs {}{}", i.pending, i.resyncs, if i.held { "  (link held)" } else { "" });
         // Edits shown here first (RFC 0014 phase 4).
         println!("shown first {} ({} in flight)  rolled back {}", i.predicted, i.overlay, i.rollbacks);
     }
@@ -3637,7 +3648,7 @@ mod tests {
             "batch []", "record", "record --off",
             "metronome on", "render --record --input 0.5:C2",
             "midi models", "midi layout mpk --apply",
-            "jam", "jam join ws://127.0.0.1:4440", "jam leave", "jam resync", "jam follow --since 3",
+            "jam", "jam join ws://127.0.0.1:4440", "jam leave", "jam resync", "jam hold", "jam follow --since 3",
             "jam submit op1 state.get", "jam ping", "peers", "clock", "jam delay 40ms", "perf C3 --at 1.5", "perf 0.3 --param synth.cutoff",
         ];
         let mut covered: BTreeSet<&str> = commands.iter().flat_map(|c| methods_for(c)).collect();

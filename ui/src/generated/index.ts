@@ -157,6 +157,7 @@ export * from "./ReplicaClock";
 export * from "./ReplicaError";
 export * from "./ReplicaFollowParams";
 export * from "./ReplicaFollowResult";
+export * from "./ReplicaHoldParams";
 export * from "./ReplicaInfo";
 export * from "./ReplicaJoinParams";
 export * from "./ReplicaOp";

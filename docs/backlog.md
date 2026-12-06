@@ -264,9 +264,7 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   as "no change" (the values were shown already), so its journal does not
   record what its players changed (record the predicted sets as the op
   entry's changes). `clip.add` answers with the id the bridge allocated,
-  which the authority may allocate differently. Speed-dependent checks in
-  e2e-jam-optimistic.sh (three CLI runs within a round trip, `instrument
-  rm` within 80 ms, a 60 ms gap between two `Popen`s). `useRecent`
+  which the authority may allocate differently. `useRecent`
   (`ui/src/store.ts`) resets its timer on every render (depend on `at`
   and `ms` only).
 - (2026-12-06, part 2 review) jam MIDI: `controller.knob` on a bridge
@@ -282,6 +280,13 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   `param.set` when the session ends with moves in flight). The link-down
   check kills the authority and waits up to 30 s for it to come back:
   slow on a loaded runner.
+- (2026-12-06, #75/#76 CI) jam e2e timing: the jam scripts as they are
+  on #71-#74's own branches still read inside timing windows (fixed from
+  #75 up: `4s jam hold`, polling, wider playout delays); a CI run of one
+  of those branches alone can flake until the stack merges. The clock
+  checks in `e2e-jam-time.sh` (within 1 ms) and the sample-exact `t + D`
+  checks measure real time by design: a very loaded runner can still
+  fail them.
 - (2026-12-06, #75 CI) jam optimistic edits: an edit that changes
   nothing here (a step set to what it already is) holds no key, so an op
   from someone else for that key that the authority orders before it

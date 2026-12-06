@@ -33,6 +33,10 @@ test("a knob dragged on a bridge travels as a gesture: D behind elsewhere, one o
   await expect.poll(async () => (await h.rpc("replica.status", {})).hash === (await hash()), { timeout: 20_000 }).toBe(true);
   await expect.poll(async () => (await c("replica.status", {})).hash === (await hash()), { timeout: 20_000 }).toBe(true);
   await expect.poll(async () => (await c("clock.ping", { sent: null })).exchanges, { timeout: 20_000 }).toBeGreaterThanOrEqual(6);
+  // A playout delay well over the 20 ms link, so no move is late on a
+  // loaded machine (that they come D behind is the point).
+  await a("jam.delay", { ms: 100 });
+  await expect.poll(async () => (await c("replica.status", {})).delay_ms, { timeout: 10_000 }).toBe(100);
   const delay = (await a("replica.status", {})).delay_ms / 1000;
   const before = (await c("journal.get", { since: null, limit: 1000, user: null })).entries.length;
 
@@ -72,10 +76,11 @@ test("a knob dragged on a bridge travels as a gesture: D behind elsewhere, one o
     (e) => e.method === "param.set" && e.changes.some((ch) => ch.key === `param:${path}`),
   );
   expect(moves.length).toBeGreaterThan(2);
-  await page.waitForTimeout(1500);
-  const ops = (await c("journal.get", { since: null, limit: 1000, user: null })).entries
-    .slice(before)
-    .filter((e) => e.method === "param.set");
-  // (It had the value already, from the moves: the op changes nothing there.)
-  expect(ops.length).toBe(1);
+  // (It had the value already, from the moves: the op changes nothing
+  // there.) The op goes once the knob has been still a moment.
+  const ops = async () =>
+    (await c("journal.get", { since: null, limit: 1000, user: null })).entries
+      .slice(before)
+      .filter((e) => e.method === "param.set").length;
+  await expect.poll(ops, { timeout: 10_000 }).toBe(1);
 });
