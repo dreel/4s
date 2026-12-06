@@ -179,6 +179,22 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   is gone), or `perf_reset` drops values still due, the engine keeps a
   value the state does not have (send the state's value again). There is
   no per-seat permission check on `param.set`.
+- (2026-12-05, #72 CI-fix review) jam clock e2e: in
+  `scripts/e2e-jam-time.sh` the clock-estimate and beat-phase checks
+  match `"b "`, `"c "` and `" ok, c"`, which every output contains, so the
+  slow-link bridge `c` is never really checked (docs/validation.md says it
+  is). Have `offset_errors` and `in_phase` print one verdict (`all ok`
+  only when no entry is over or off) and check that.
+- (2026-12-05, #72 CI-fix review) jam delay: `jam.delay` (`set_jam_delay`,
+  `core/timing.rs`) emits no event, nor does a bridge applying `jam:delay`,
+  so other clients' `replica.status` goes stale. Emit one.
+- (2026-12-05, #72 CI-fix review) jam beat clock: a bridge's
+  `Command::Rate` is reset only in `clock_reset`; after a stop the next
+  start runs at the last trimmed rate (up to 0.05%) until the first beat
+  corrects it. Reset it to 1 on stop and start.
+- (2026-12-05, #72 CI-fix review) jam simulated network:
+  `sleep_until_precisely` (`link.rs`) spins on `yield_now` for up to 2 ms
+  per message; acceptable only for `--sim-network`. Say so in a comment.
 - (2026-12-05, #74 review) jam knob moves on a bridge: `perf.event` with
   `kind: param` always runs locally on a bridge and sets the project
   through `set_param_by_hand` (`core/perf.rs`, `perf_param`); only the
