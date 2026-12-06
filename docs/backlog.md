@@ -111,6 +111,18 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Follow-ups
 
+- (2026-12-06, #77 gate review, left for later) (1) A bridge client's
+  `sampler.load` copies any readable file into the blob cache and sends
+  it before anything checks it is audio; decode-check on the bridge
+  first. (2) A `sample.upload` that fails partway leaves the authority's
+  unfinished upload counting against the limit until it is evicted. (3)
+  Every load hashes the whole source file under the core lock. (4) The
+  app's `downloading` and `unavailable` badges have no Electron e2e. (5)
+  `docs/api-parity.md` lacks `blob.get` / `4s blob get` and `replica.hold
+  --up`. (6) `blobs.find` lists the cache directory on every lookup; keep
+  an index. (7) A bridge gives up on a blob over its limit (`4sd
+  --blob-max-mb`, at most 256 MB): a region of a long file on the
+  authority is not sent as its region alone.
 - (2026-12-06, #73 gate review, left for later) (1) `NoteFrom` is its
   own command: a timed one drained before its `NoteOn` arrives stamps
   the next untimed note (the app's) with the other player's time, and
@@ -327,7 +339,7 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   the gesture's op arrives. (8) `controller.press` and Block presses go
   up as `step.set` / `clip.launch` / `song.back`, so the authority's
   journal shows those, not the press.
-- (2026-12-05, #75 final review) jam optimistic edits: the route is
+- (2026-12-06, #75 final review) jam optimistic edits: the route is
   decided under one core lock and `replica_predict` runs under another,
   so a `jam leave` in between predicts on what is now an authority (no
   journal entry, an overlay entry never settled; decide and predict under
@@ -338,7 +350,7 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   which the authority may allocate differently. `useRecent`
   (`ui/src/store.ts`) resets its timer on every render (depend on `at`
   and `ms` only).
-- (2026-12-05, part 2 review) jam MIDI: `controller.knob` on a bridge
+- (2026-12-06, part 2 review) jam MIDI: `controller.knob` on a bridge
   (`page_knob` with no key, captured as a predicted `param.set`) has no
   e2e check; e2e-jam-optimistic.sh covers the Block-knob MIDI path only.
   An edit shown first on a bridge whose authority restarted can be
@@ -351,19 +363,19 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   `param.set` when the session ends with moves in flight). The link-down
   check kills the authority and waits up to 30 s for it to come back:
   slow on a loaded runner.
-- (2026-12-05, #75/#76 CI) jam e2e timing: the jam scripts as they are
+- (2026-12-06, #75/#76 CI) jam e2e timing: the jam scripts as they are
   on #71-#74's own branches still read inside timing windows (fixed from
   #75 up: `4s jam hold`, polling, wider playout delays); a CI run of one
   of those branches alone can flake until the stack merges. The clock
   checks in `e2e-jam-time.sh` (within 1 ms) and the sample-exact `t + D`
   checks measure real time by design: a very loaded runner can still
   fail them.
-- (2026-12-05, #75 CI) jam optimistic edits: an edit that changes
+- (2026-12-06, #75 CI) jam optimistic edits: an edit that changes
   nothing here (a step set to what it already is) holds no key, so an op
   from someone else for that key that the authority orders before it
   shows here until the edit's own op comes back (a flicker; it ends
   right). Hold the keys the request names even when unchanged.
-- (2026-12-05, part 1 re-gate review) jam optimistic edits: a
+- (2026-12-06, part 1 re-gate review) jam optimistic edits: a
   `clip.launch` / `song.back` shown first switches the bridge's engine
   about half a round trip before the authority runs it, so near a launch
   boundary they can switch a boundary apart with no rollback (forward
@@ -430,7 +442,7 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 - (2026-12-05, RFC 0014 phase 2 review) jam e2e: the lossy-link step
   checks `resyncs 0` but not that the link dropped at all; at loss 0.1 it
   always has so far, but the check should require drops > 0.
-- (2026-12-05, #74 re-gate review) jam knob moves: a `param` perf
+- (2026-12-06, #74 re-gate review) jam knob moves: a `param` perf
   event on a bridge whose link is down (or one the authority refuses)
   still changes the bridge's replicated state through
   `set_param_by_hand`, and the link drops the event, so the bridge

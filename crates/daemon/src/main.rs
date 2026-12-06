@@ -66,6 +66,11 @@ struct Args {
     /// phase 5), in MB: the least recently used that no pad plays go first.
     #[arg(long, env = "FOURS_BLOB_CACHE_MB", default_value_t = core::DEFAULT_BLOB_CACHE_MB)]
     blob_cache_mb: f64,
+    /// The largest sample file a bridge fetches from its authority, in MB
+    /// (default and most: the upload limit, 256 MB). A larger one is not
+    /// fetched: its pads stay silent and say why.
+    #[arg(long, env = "FOURS_BLOB_MAX_MB")]
+    blob_max_mb: Option<f64>,
     /// The engine's sample rate when there is no audio device (headless,
     /// `--no-audio`), in Hz: tests run daemons at different rates with it.
     #[arg(long, env = "FOURS_NULL_SAMPLE_RATE", default_value_t = audio::NULL_SAMPLE_RATE)]
@@ -193,6 +198,9 @@ fn run(args: Args) -> Result<()> {
     )));
     core.lock().expect("core").set_sample_cache_mb(args.sample_cache_mb);
     core.lock().expect("core").set_blob_cache_mb(args.blob_cache_mb);
+    if let Some(mb) = args.blob_max_mb {
+        core.lock().expect("core").set_blob_max_mb(mb);
+    }
     tracing::info!("data dir: {}", data_dir.display());
 
     if let Some(p) = &args.project {
