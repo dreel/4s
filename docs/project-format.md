@@ -21,7 +21,7 @@ mysong.4s/
 snapshot; loading applies it. One set of types covers the API and the file, and
 agents can generate or edit projects directly.
 
-It contains (format version 8; RFC 0004, RFC 0007, RFC 0008, RFC 0009, RFC 0010, RFC 0011):
+It contains (format version 9; RFC 0004, RFC 0007, RFC 0008, RFC 0009, RFC 0010, RFC 0011, RFC 0014):
 
 - The graph: `instruments` (`{id, type, name}`, in creation order),
   `channels` (`{n, name}`, in display order; a return bus has `"kind":

@@ -2828,6 +2828,10 @@ fn print_jam(i: &ReplicaInfo) {
         println!("pending {}  resyncs {}{}", i.pending, i.resyncs, if i.held { "  (link held)" } else { "" });
         // Edits shown here first (RFC 0014 phase 4).
         println!("shown first {} ({} in flight)  rolled back {}", i.predicted, i.overlay, i.rollbacks);
+        if i.blobs_wanted > 0 {
+            // Samples on their way (RFC 0014 phase 5).
+            println!("fetching {} sample(s)", i.blobs_wanted);
+        }
     }
     println!("delay {} ms", i.delay_ms);
 }

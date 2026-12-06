@@ -537,7 +537,12 @@ async fn fetch_blobs(core: Shared, ctl: mpsc::UnboundedSender<Ctl>, mut wanted: 
     while let Some((hash, _)) = wanted.recv().await {
         let mut wait = Duration::from_millis(250);
         while core.lock().unwrap().blob_still_wanted(&hash) {
-            let why = match fetch_blob(&ctl, &hash).await {
+            let cached = core.lock().unwrap().blob_cached(&hash);
+            let got = match cached {
+                Some(file) => tokio::fs::read(&file).await.map_err(|e| format!("{}: {e}", file.display())),
+                None => fetch_blob(&ctl, &hash).await,
+            };
+            let why = match got {
                 Ok(bytes) => match core.lock().unwrap().blob_arrived(&hash, &bytes) {
                     Ok(()) => break,
                     Err(e) => e,

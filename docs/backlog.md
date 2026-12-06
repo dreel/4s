@@ -143,10 +143,14 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   fetching. (3) Recording on a bridge is still refused (a take's
   samples are not involved, but its notes are the phase-3 item below).
   (4) The fetcher asks for one blob at a time; a jam with many large
-  samples fills a late joiner slowly. (5) Disk work under the core lock:
+  samples fills a late joiner slowly, and a hash the authority can never
+  serve (its pad's file changed on disk) holds up the ones after it
+  (move it to the back after a few failures). (5) Disk work under the core lock:
   `blob.get` reads its chunk there (up to 256 KiB a call; the first call
   for a pad's file also hashes it), a bridge's own load is hashed and
-  written to its cache there, and `Blobs::find` lists `blobs/` on each
+  written to its cache there, every `sampler.load` and finished upload
+  reads and hashes its file there (on a cache miss), and `Blobs::find`
+  lists `blobs/` on each
   lookup (hash and write off the lock; keep an index). (6) On a bridge,
   the sample editor shows a region's source (`origin.path`, a file on
   the authority's host) only if that file is on the bridge's host too:

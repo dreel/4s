@@ -215,6 +215,12 @@ impl Core {
 
     /// A blob fetched from the authority: kept (if it hashes right), and
     /// the pads waiting for it get it.
+    /// A wanted blob already in the cache (it arrived, but the engine was
+    /// too busy to take it then): where it is, to read off the lock.
+    pub fn blob_cached(&self, hash: &str) -> Option<PathBuf> {
+        self.blobs.wanted.contains_key(hash).then(|| self.blobs.find(hash)).flatten()
+    }
+
     pub fn blob_arrived(&mut self, hash: &str, bytes: &[u8]) -> Result<(), String> {
         let Some(ext) = self.blobs.wanted.get(hash).cloned() else { return Ok(()) };
         let keep = self.played_hashes();
@@ -229,8 +235,8 @@ impl Core {
             let Some(s) = self.samples.get(&id).and_then(|p| p.get(&pad)) else { continue };
             let (shown, region, origin) = (s.path.clone(), s.region(), s.origin.clone());
             if self.in_flight >= RETURN_CAPACITY || self.ensure_room(1).is_err() {
-                // Still wanted: the fetcher tries again (finding it cached).
-                return Err(format!("the engine is busy; pad {id}.{pad} waits"));
+                // Still wanted: the fetcher tries again, from the cache.
+                return Err(format!("kept, but the engine is busy; pad {id}.{pad} waits"));
             }
             match self.cut_sample(&file, region.0, region.1, origin) {
                 Ok(mut cut) => {
