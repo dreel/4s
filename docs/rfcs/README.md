@@ -68,3 +68,4 @@ decisions (before implementation).
 | [0012](0012-compressor-sidechain.md) | A compressor and sidechains | implemented |
 | [0013](0013-assistant.md) | An in-app assistant | proposed |
 | [0014](0014-remote-jamming.md) | Remote jamming with replicated daemons | accepted |
+| [0015](0015-preview-mode.md) | Preview mode: hold your edits, then send or cancel | accepted |

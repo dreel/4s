@@ -174,7 +174,11 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   authority's end with the bridge's `file_seconds`), so a save there
   writes a region WAV. (13) A relative path in a bridge's `sampler.load`
   is read in the bridge's data dir if it is a file there (else the
-  authority's): say so in `docs/rpc.md`.
+  authority's): say so in `docs/rpc.md`. (14) A bridge's own blob
+  (`blob_keep_own`) is protected from eviction only while it is
+  inserted: another blob arriving before the load's op lands can evict
+  it if the cache is over its cap, and the bridge then fetches back what
+  it just sent (protect blobs in flight until their op lands).
 - (2026-12-05, #75 and #76 gate reviews, left for later) (1) A rollback
   settled inside `replica_apply` is journaled twice: in the
   `replica.rollback` entry and in the op entry's `changes` (take the op's
