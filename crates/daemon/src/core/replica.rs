@@ -7,7 +7,16 @@
 //! the transport). Bridges set those keys (as undo does); they never run
 //! the request. A bridge's own clients' edits go to the authority
 //! (`replica.submit`, see `crates/daemon/src/link.rs`) and come back as
-//! ops: correct, but as slow as the round trip (no optimism yet).
+//! ops: correct, but as slow as the round trip (structural ones still are).
+//!
+//! Phase 4: an edit a bridge can predict (`Route::Predict`: set-like
+//! ops) runs here first, against
+//! the state it shows, and goes up as the absolute request it amounts to
+//! (a toggle as a set). Its keys stay in the bridge's overlay until the
+//! authority's op for it arrives (or its answer, if it made no op); the
+//! bridge keeps the authority's state apart (`confirmed`), and shows that
+//! again for keys no later edit of its own still holds. Where the two
+//! differ it rolls back, journaled (`replica.rollback`) and as an event.
 //!
 //! Every 2 s the authority sends the hash of the replicated state at its
 //! last op (`replica_hash`). Bridges keep the hashes they had at their
@@ -15,7 +24,7 @@
 //! gap in the ops, makes the bridge follow again for a snapshot.
 
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 /// Ops an authority keeps for bridges that reconnect.
 const OPS_KEPT: usize = 4096;
@@ -49,6 +58,32 @@ pub(crate) struct Replica {
     resyncs: u32,
     snapshots: u32,
     mismatches: u32,
+    /// A bridge (phase 4): the authority's replicated state as its ops
+    /// left it, without this bridge's own edits in flight; the hashes are
+    /// of this.
+    confirmed: Doc,
+    /// Who last set each confirmed key: user and op seq.
+    by: HashMap<String, (String, u64)>,
+    /// This bridge's own edits it shows before the authority ordered them,
+    /// oldest first.
+    overlay: VecDeque<Predicted>,
+    submitter: Option<crate::link::Submitter>,
+    ids: u64,
+    id_prefix: String,
+    predicted: u64,
+    rollbacks: u32,
+}
+
+/// An edit a bridge shows before the authority ordered it.
+struct Predicted {
+    id: String,
+    method: String,
+    user: String,
+    origin: String,
+    /// The keys it changed here, and their values.
+    sets: Vec<(String, Value)>,
+    /// The authority's seq when it answered (the op is in by then).
+    answer: Option<u64>,
 }
 
 impl Replica {
@@ -69,6 +104,14 @@ impl Replica {
             resyncs: 0,
             snapshots: 0,
             mismatches: 0,
+            confirmed: Doc::new(),
+            by: HashMap::new(),
+            overlay: VecDeque::new(),
+            submitter: None,
+            ids: 0,
+            id_prefix: String::new(),
+            predicted: 0,
+            rollbacks: 0,
         }
     }
 }
@@ -91,9 +134,42 @@ pub enum Route {
     /// Here: reads of the replicated state, this machine's MIDI and
     /// performance, saving a copy.
     Local,
-    /// At the authority (`replica.submit`).
+    /// At the authority (`replica.submit`), answered when its op is here.
     Forward,
+    /// Here first, then at the authority (phase 4): answered at once.
+    Predict,
     Refuse(String),
+}
+
+/// Edits whose result is a function of the state shown and the request:
+/// a bridge shows them before the authority orders them. Toggles go up as
+/// the sets they amount to.
+fn predictable(m: Method) -> bool {
+    use Method::*;
+    matches!(
+        m,
+        ParamSet
+            | PatternSet
+            | PatternSetStep
+            | PatternToggleStep
+            | PatternSetNote
+            | PatternSetNotes
+            | StepSet
+            | ClipSet
+            | ClipAdd
+            | ClipRemove
+            | ClipUpdate
+            | ClipLaneSet
+            | ClipLaneRemove
+            | ClipLaunch
+            | SongBack
+    )
+}
+
+/// Keys an edit shown first can hold (the transport and the jam's own
+/// settings come only from the authority).
+fn overlaid(key: &str) -> bool {
+    !(key.starts_with("transport:") || key.starts_with("jam:"))
 }
 
 /// Methods a bridge's client cannot have the authority run for it: the
@@ -155,10 +231,13 @@ impl Core {
             url: None,
             connected: r.role == Role::Authority,
             seq: if r.role == Role::Authority && !r.replicating { self.journal.seq() } else { r.seq },
-            hash: hash_of(&self.replica_doc()),
+            hash: if r.role == Role::Bridge && r.snapshots > 0 { hash_of(&r.confirmed) } else { hash_of(&self.replica_doc()) },
             checked: r.checked.map(|c| c.0),
             agree: r.checked.map(|c| c.1),
             pending: 0,
+            overlay: r.overlay.len() as u32,
+            predicted: r.predicted,
+            rollbacks: r.rollbacks,
             resyncs: r.resyncs,
             peers: 0,
             error: None,
@@ -433,6 +512,13 @@ impl Core {
         r.snapshots = 0;
         r.mismatches = 0;
         r.ops.clear();
+        r.confirmed.clear();
+        r.by.clear();
+        r.overlay.clear();
+        r.ids = 0;
+        r.id_prefix = new_epoch();
+        r.predicted = 0;
+        r.rollbacks = 0;
         Ok(())
     }
 
@@ -452,6 +538,10 @@ impl Core {
         r.ops.clear();
         r.done.clear();
         r.done_order.clear();
+        // What it shows is its own now, edits in flight included.
+        r.confirmed.clear();
+        r.by.clear();
+        r.overlay.clear();
     }
 
     /// Where a bridge handles one of its client's requests.
@@ -478,6 +568,7 @@ impl Core {
             // History is the authority's, and so are the seats people sit in.
             HistoryGet | SeatList => Route::Forward,
             m if m.read_only() => Route::Local,
+            m if predictable(m) && self.can_predict() => Route::Predict,
             // Performance (phase 3), this machine's MIDI, and a copy saved here.
             VoiceTrigger | VoiceNoteOn | VoiceNoteOff | PerfEvent | MidiConnect | MidiDisconnect | MidiRename | MidiSetSeat
             | ControllerSetMode | ProjectSave => Route::Local,
@@ -562,11 +653,20 @@ impl Core {
             r.resyncs += 1;
         }
         r.snapshots += 1;
-        let mine = hash_of(&self.replica_doc());
+        self.replica.confirmed = self.replica_doc();
+        self.replica.by.clear();
+        let mine = hash_of(&self.replica.confirmed);
         if mine != hash {
             tracing::warn!("jam snapshot at {seq}: hash {mine}, the authority's {hash}");
         }
         self.replica.hashes.push_back((seq, mine));
+        // This bridge's edits in flight show again on top (the authority
+        // may have them in already: their answers settle that).
+        let sets: Vec<(String, Value)> = self.replica.overlay.iter().flat_map(|p| p.sets.iter().cloned()).collect();
+        if !sets.is_empty() {
+            let _ = self.apply_sets(&sets, origin);
+        }
+        self.replica_settle_answered(origin);
         let context = self.journal_context("");
         let entry_seq = self.journal.next_seq();
         self.journal_push(
@@ -601,13 +701,24 @@ impl Core {
         let before = self.doc();
         let (mut playing, mut locate, mut tempo) = (None, None, false);
         let mut sets = Vec::new();
+        // The authority's state takes every key; what shows here keeps
+        // this bridge's edits in flight on top.
+        let held = self.overlay_keys(0);
         for c in &op.changes {
+            let r = &mut self.replica;
+            if c.after.is_null() {
+                r.confirmed.remove(&c.key);
+            } else {
+                r.confirmed.insert(c.key.clone(), c.after.clone());
+            }
+            r.by.insert(c.key.clone(), (op.user.clone(), op.seq));
             match c.key.as_str() {
                 "transport:playing" => playing = c.after.as_bool(),
                 "transport:locate" => locate = Some(c.after.as_u64().unwrap_or(0) as u32),
                 "jam:delay" => self.timing.delay = c.after.as_f64().map_or(timing::DEFAULT_DELAY, |ms| ms / 1000.0),
                 // A knob in a gesture here: its moves bring it there.
                 k if self.perf_keeps_key(k) => {}
+                k if held.contains(k) => {}
                 k => {
                     tempo |= k == "param:transport.tempo";
                     sets.push((c.key.clone(), c.after.clone()));
@@ -636,6 +747,14 @@ impl Core {
             playing = None;
         }
         self.bridge_transport(op.timing, playing, locate, origin);
+        self.replica.seq = op.seq;
+        // Our own edit, ordered: it leaves the overlay (and the others the
+        // authority answered by now).
+        if let Some(i) = op.op.as_ref().and_then(|id| self.replica.overlay.iter().position(|p| &p.id == id)) {
+            let p = self.replica.overlay.remove(i).expect("found");
+            self.replica_settle(p, None, origin);
+        }
+        self.replica_settle_answered(origin);
         let changes = journal::diff(&before, &self.doc());
         if !changes.is_empty() {
             self.mark_dirty(origin);
@@ -663,9 +782,186 @@ impl Core {
         if r.hashes.len() == HASHES_KEPT {
             r.hashes.pop_front();
         }
-        let mine = hash_of(&self.replica_doc());
+        let mine = hash_of(&self.replica.confirmed);
         self.replica.hashes.push_back((op.seq, mine));
         true
+    }
+
+    // ---- a bridge's own edits, shown first (phase 4) --------------------------
+
+    pub fn set_submitter(&mut self, s: Option<crate::link::Submitter>) {
+        self.replica.submitter = s;
+    }
+
+    /// A bridge that has the jam's state shows its edits first.
+    fn can_predict(&self) -> bool {
+        self.replica.role == Role::Bridge && self.replica.snapshots > 0 && self.replica.submitter.is_some()
+    }
+
+    /// Keys this bridge's edits in flight hold, from the `from`th on.
+    fn overlay_keys(&self, from: usize) -> HashSet<String> {
+        self.replica.overlay.iter().skip(from).flat_map(|p| p.sets.iter().map(|(k, _)| k.clone())).collect()
+    }
+
+    /// Run an edit here against the state shown, and send it on as the
+    /// absolute request(s) it amounts to; answered at once. A refusal here
+    /// sends nothing.
+    pub fn replica_predict(&mut self, req: Request, origin: &str, client: &str, user: &str, seat: Option<String>) -> RpcResult {
+        let req = match req {
+            Request::ClipLaunch(p) => Request::ClipLaunch(self.launch_resolved(p, client)),
+            r => r,
+        };
+        let sent = req.clone();
+        let before = self.replica_doc();
+        let acting = self.acting.replace(user.to_string());
+        // Changes inside count as this request's (none journaled apart).
+        self.in_request = true;
+        let result = self.dispatch(req, origin, client, user);
+        self.in_request = false;
+        self.acting = acting;
+        let result = result?;
+        let sets: Vec<(String, Value)> = journal::diff(&before, &self.replica_doc())
+            .into_iter()
+            .filter(|c| overlaid(&c.key))
+            .map(|c| (c.key, c.after))
+            .collect();
+        let requests = match sent {
+            // What the player saw: the step as it is now.
+            Request::PatternToggleStep(_) => match serde_json::from_value::<StepResult>(result.clone()) {
+                Ok(r) => vec![Request::PatternSetStep(SetStepParams {
+                    instrument: Some(r.instrument),
+                    voice: r.voice,
+                    step: r.step,
+                    level: r.level,
+                })],
+                Err(_) => Vec::new(),
+            },
+            r => vec![r],
+        };
+        if !sets.is_empty() || !requests.is_empty() {
+            self.mark_dirty(origin);
+        }
+        let n = requests.len();
+        for (i, r) in requests.into_iter().enumerate() {
+            self.replica.ids += 1;
+            let id = format!("{}:p{}", self.replica.id_prefix, self.replica.ids);
+            let method = r.method().to_string();
+            let request = serde_json::to_value(&r).ok();
+            self.replica.overlay.push_back(Predicted {
+                id: id.clone(),
+                method,
+                user: user.to_string(),
+                origin: origin.to_string(),
+                // The last request holds what they all changed.
+                sets: if i + 1 == n { sets.clone() } else { Vec::new() },
+                answer: None,
+            });
+            self.replica.predicted += 1;
+            if let Some(s) = &self.replica.submitter {
+                s.send(ReplicaSubmitParams {
+                    op: id,
+                    client: client.to_string(),
+                    origin: origin.to_string(),
+                    user: user.to_string(),
+                    seat: seat.clone(),
+                    request,
+                    close: false,
+                });
+            }
+        }
+        Ok(result)
+    }
+
+    /// The authority answered an edit shown here: a refusal rolls it back
+    /// now; else it settles once its op (or the seq it answered at) is in.
+    pub fn replica_answered(&mut self, id: &str, r: Result<ReplicaSubmitResult, RpcError>, origin: &str) {
+        let Some(i) = self.replica.overlay.iter().position(|p| p.id == id) else { return };
+        let error = match r {
+            Err(e) => Some(e.message),
+            Ok(r) => match r.error {
+                Some(e) => Some(e.message),
+                None => {
+                    self.replica.overlay[i].answer = Some(r.seq);
+                    None
+                }
+            },
+        };
+        if error.is_some() {
+            let p = self.replica.overlay.remove(i).expect("found");
+            self.replica_settle(p, error, origin);
+        } else {
+            self.replica_settle_answered(origin);
+        }
+    }
+
+    /// Edits answered at a seq this bridge has reached (one that changed
+    /// nothing there makes no op of its own).
+    fn replica_settle_answered(&mut self, origin: &str) {
+        while let Some(i) = self.replica.overlay.iter().position(|p| p.answer.is_some_and(|s| s <= self.replica.seq)) {
+            let p = self.replica.overlay.remove(i).expect("found");
+            self.replica_settle(p, None, origin);
+        }
+    }
+
+    /// An edit left the overlay: its keys show the authority's values
+    /// again, unless a later edit of ours still holds them. Where those
+    /// differ from what it predicted, that is a rollback.
+    fn replica_settle(&mut self, p: Predicted, error: Option<String>, origin: &str) {
+        let later = self.overlay_keys(0);
+        let shown = self.replica_doc();
+        let mut fix = Vec::new();
+        let mut keys = Vec::new();
+        for (k, predicted) in &p.sets {
+            if later.contains(k) || self.perf_keeps_key(k) {
+                continue;
+            }
+            let now = self.replica.confirmed.get(k).cloned().unwrap_or(Value::Null);
+            if shown.get(k).cloned().unwrap_or(Value::Null) != now {
+                fix.push((k.clone(), now.clone()));
+            }
+            if *predicted != now {
+                let by = self.replica.by.get(k).cloned();
+                keys.push(RolledBack {
+                    key: k.clone(),
+                    predicted: predicted.clone(),
+                    now,
+                    by: by.as_ref().map(|b| b.0.clone()),
+                    seq: by.map(|b| b.1),
+                });
+            }
+        }
+        let before = self.doc();
+        if !fix.is_empty() {
+            match self.apply_sets(&fix, origin) {
+                Ok(skipped) if !skipped.is_empty() => tracing::warn!("jam rollback of {}: could not set {}", p.id, skipped.join(", ")),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("jam rollback of {}: {}", p.id, e.message),
+            }
+        }
+        if keys.is_empty() && error.is_none() {
+            return;
+        }
+        self.replica.rollbacks += 1;
+        let rollback = Rollback { op: p.id, method: p.method, user: p.user.clone(), error: error.clone(), keys };
+        let changes = journal::diff(&before, &self.doc());
+        let context = self.journal_context("");
+        let seq = self.journal.next_seq();
+        self.journal_push(
+            JournalEntry {
+                seq,
+                time: unix_time(),
+                user: p.user,
+                origin: p.origin,
+                method: "replica.rollback".into(),
+                params: serde_json::to_value(&rollback).unwrap_or(Value::Null),
+                context,
+                changes,
+                reverts: None,
+                error,
+            },
+            origin,
+        );
+        self.emit(origin, Event::Rollback { rollback });
     }
 
     /// The authority's hash at a seq. True: follow again for a snapshot

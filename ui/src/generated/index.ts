@@ -166,6 +166,8 @@ export * from "./ReplicaSubmitParams";
 export * from "./ReplicaSubmitResult";
 export * from "./ReplicaTiming";
 export * from "./Role";
+export * from "./Rollback";
+export * from "./RolledBack";
 export * from "./RouteSetParams";
 export * from "./SampleAnalysis";
 export * from "./SampleAnalyzeParams";

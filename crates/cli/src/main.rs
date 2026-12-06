@@ -2776,6 +2776,8 @@ fn print_jam(i: &ReplicaInfo) {
     println!("seq {}  hash {}{check}", i.seq, i.hash);
     if i.role == Role::Bridge {
         println!("pending {}  resyncs {}", i.pending, i.resyncs);
+        // Edits shown here first (RFC 0014 phase 4).
+        println!("shown first {} ({} in flight)  rolled back {}", i.predicted, i.overlay, i.rollbacks);
     }
     println!("delay {} ms", i.delay_ms);
 }

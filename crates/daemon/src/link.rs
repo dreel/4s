@@ -50,6 +50,16 @@ enum Ctl {
     Leave,
 }
 
+/// How the core sends an edit it already shows (RFC 0014 phase 4): the
+/// authority's answer comes back to `Core::replica_answered`.
+pub struct Submitter(mpsc::UnboundedSender<Ctl>);
+
+impl Submitter {
+    pub fn send(&self, p: ReplicaSubmitParams) {
+        let _ = self.0.send(Ctl::Submit(p, None));
+    }
+}
+
 #[derive(Default)]
 struct LinkStatus {
     connected: bool,
@@ -162,8 +172,11 @@ impl Jam {
             // Live notes played here go up as they happen.
             let (perf_tx, perf_rx) = mpsc::unbounded_channel();
             c.set_perf_up(Some(perf_tx));
-            drop(c);
             let (ctl, rx) = mpsc::unbounded_channel();
+            // Edits shown here first go up through the same queue as the
+            // others, so a client's requests reach the authority in order.
+            c.set_submitter(Some(Submitter(ctl.clone())));
+            drop(c);
             let (confirmed_tx, confirmed) = watch::channel(0);
             let status = Arc::new(Mutex::new(LinkStatus::default()));
             let task =
@@ -185,7 +198,11 @@ impl Jam {
         if tokio::time::timeout(LEAVE_WAIT, &mut link.task).await.is_err() {
             link.task.abort();
         }
-        core.lock().unwrap().replica_become_authority();
+        {
+            let mut c = core.lock().unwrap();
+            c.set_submitter(None);
+            c.replica_become_authority();
+        }
         tracing::info!("left the jam at {}", link.url);
         Ok(self.status(core))
     }
@@ -688,12 +705,21 @@ impl Session<'_> {
                             }
                             Some(Pending::Submit(op)) => {
                                 if let Some(i) = self.waiting.iter().position(|(p, _)| p.op == op) {
-                                    let (_, reply) = self.waiting.remove(i);
+                                    let (p, reply) = self.waiting.remove(i);
                                     let r = result.and_then(|r| {
                                         serde_json::from_value::<ReplicaSubmitResult>(r).map_err(|e| RpcError::failed(e.to_string()))
                                     });
-                                    if let Some(reply) = reply {
-                                        let _ = reply.send(r);
+                                    match reply {
+                                        Some(reply) => {
+                                            let _ = reply.send(r);
+                                        }
+                                        // An edit shown here already.
+                                        None if !p.close => {
+                                            let mut c = self.core.lock().unwrap();
+                                            c.replica_answered(&op, r, ORIGIN);
+                                            self.confirmed.send_replace(c.replica_seq());
+                                        }
+                                        None => {}
                                     }
                                 }
                             }

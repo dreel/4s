@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Jamming, phase 4 (RFC 0014): optimistic edits on bridges. An authority
+# and two bridges, each on a simulated 80 ms link (160 ms round trip),
+# driven only through the CLI. A bridge's own set-like edits show and
+# sound at once and converge; a toggle goes up as
+# a set; a structural edit waits for the authority; a refused edit rolls
+# back; two bridges setting one step end in the authority's order.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+command -v cargo >/dev/null || export PATH="$HOME/.cargo/bin:$PATH"
+cargo build -q -p fours-daemon -p fours-cli
+
+BIN=target/debug/4s
+TMP=$(mktemp -d)
+unset FOURS_URL FOURS_DATA_DIR FOURS_TOKEN FOURS_JOIN_TOKEN
+who() { case $1 in a) echo ann ;; b) echo bob ;; c) echo cat ;; esac; }
+on() { # on <a|b|c> <4s args...>: run the CLI against that daemon, as its user
+  local d=$1; shift
+  FOURS_DATA_DIR="$TMP/$d" FOURS_USER="$(who "$d")" "$BIN" "$@"
+}
+s() { on "$@" >/dev/null; }
+trap 'for d in a b c; do on $d daemon stop --force </dev/null >/dev/null 2>&1 || true; done; rm -rf "$TMP"' EXIT
+pass=0
+check() { # check <description> <expected substring> <command...>
+  local desc=$1 want=$2; shift 2
+  local got; got=$("$@" 2>&1) || true
+  if [[ "$got" == *"$want"* ]]; then pass=$((pass + 1)); echo "ok   $desc ($(echo "$got" | grep -F -m1 -- "$want" | sed 's/^ *//'))";
+  else echo "FAIL $desc"; echo "  wanted: $want"; echo "  got: $got"; exit 1; fi
+}
+start() { # start <daemon> [4sd options...]
+  local d=$1; shift
+  on "$d" daemon start --no-audio --no-midi --listen 127.0.0.1:0 "$@" >/dev/null
+}
+# Python with the CLI at hand: run(d, *args) -> stdout, js(d, *args) -> JSON.
+py() {
+  python3 - "$BIN" "$TMP" "$@" <<EOF
+import json, os, subprocess, sys, time
+bin, tmp = sys.argv[1:3]
+who = {"a": "ann", "b": "bob", "c": "cat"}
+def run(d, *args):
+    env = dict(os.environ, FOURS_DATA_DIR=f"{tmp}/{d}", FOURS_USER=who[d])
+    return subprocess.run([bin, *args], env=env, capture_output=True, text=True).stdout.strip()
+def js(d, *args):
+    return json.loads(run(d, "--json", *args))
+def kick(d):
+    """The kick's steps on daemon d: x on, X accent, - off."""
+    line = [l for l in run(d, "pattern", "show", "kick").splitlines() if l.strip().startswith("kick")][0]
+    return line.split(None, 1)[1].replace(" ", "")
+$(cat)
+EOF
+}
+
+# Until every daemon named reports the same seq and hash, each bridge has
+# checked it against the authority's, and no bridge has edits in flight.
+agree() { # agree <daemons...>
+  py "$@" <<'EOF'
+ds = sys.argv[3:]
+deadline = time.time() + 20
+while True:
+    st = {d: js(d, "jam") for d in ds}
+    same = len({(s["seq"], s["hash"]) for s in st.values()}) == 1
+    settled = all(s["role"] == "authority" or (s["checked"] == s["seq"] and s["agree"] and s["overlay"] == 0) for s in st.values())
+    if same and settled:
+        s = next(iter(st.values()))
+        print("agree at seq %d (hash %s)" % (s["seq"], s["hash"]))
+        break
+    if time.time() > deadline:
+        print("no agreement:", json.dumps(st, indent=1))
+        break
+    time.sleep(0.2)
+EOF
+}
+
+# Bit-identical renders from every daemon named.
+renders_match() { # renders_match <daemons...>
+  local d sums=()
+  for d in "$@"; do
+    on "$d" --json render --bars 2 --tail 0.5 --out renders/jam.wav >/dev/null
+    sums+=("$(shasum -a 256 "$TMP/$d/renders/jam.wav" | cut -c1-16)")
+  done
+  if [[ $(printf '%s\n' "${sums[@]}" | sort -u | wc -l) -eq 1 ]]; then echo "identical (${sums[0]})"; else echo "differ: ${sums[*]}"; fi
+}
+
+start a
+URL=$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['url'])")
+start b --join "$URL" --sim-network 80,0,0
+start c --join "$URL" --sim-network 80,0,0
+s a instrument add tb303 --id bass
+check "everyone has the authority's project" "agree at seq" agree a b c
+
+# ---- a bridge's own edit: at once, before the authority has it -------------
+check "bob reads his own edit at once, while it is still on its way" "read 0.2 with 1 in flight; ann has 0.8" py <<'EOF'
+run("b", "set", "drums.kick.level", "0.2")
+got = run("b", "get", "drums.kick.level").split("=")[-1].strip()
+flight = js("b", "jam")["overlay"]
+ann = run("a", "get", "drums.kick.level").split("=")[-1].strip()
+print("read %s with %d in flight; ann has %s" % (got, flight, ann))
+EOF
+check "and it reaches everyone" "agree at seq" agree a b c
+check "ann and cat have it too" "drums.kick.level = 0.2" on c get drums.kick.level
+check "bob hears his pattern at once (a render before the authority has it)" "4 kicks with 1 in flight" py <<'EOF'
+run("b", "pattern", "set", "kick", "x---x---x---x---")
+flight = js("b", "jam")["overlay"]
+r = js("b", "render", "--bars", "1", "--out", "renders/now.wav")
+kicks = [t for t in r["triggers"] if t.get("voice") == "kick"]
+print("%d kicks with %d in flight" % (len(kicks), flight))
+EOF
+check "a toggle goes up as the set bob saw" '"level":1,"step":5,"voice":"kick"' py <<'EOF'
+run("b", "pattern", "toggle", "kick", "6")
+time.sleep(0.6)
+mine = [l for l in run("a", "journal").splitlines() if " bob " in l]
+print(mine[-1])
+EOF
+
+# ---- structure waits for the authority --------------------------------------
+check "an instrument bob adds waits for the authority (pending meanwhile)" "pending 1, not here yet; done after" py <<'EOF'
+env = dict(os.environ, FOURS_DATA_DIR=f"{tmp}/b", FOURS_USER="bob")
+t0 = time.time()
+p = subprocess.Popen([bin, "instrument", "add", "poly", "--id", "keys"], env=env, stdout=subprocess.DEVNULL)
+time.sleep(0.05)
+st = js("b", "jam")
+here = "keys" in run("b", "instrument", "list")
+p.wait()
+took = time.time() - t0
+print("pending %d, %s; done after %.0f ms" % (st["pending"], "already here" if here else "not here yet", took * 1000))
+assert took >= 0.16, took
+EOF
+check "and then it is everywhere" "agree at seq" agree a b c
+
+# ---- two bridges set one step ----------------------------------------------
+# cat sets it first; bob 60 ms later. The authority orders cat's, then
+# bob's, so bob's wins everywhere. On bob's bridge cat's op arrives while
+# his own edit is in flight: he keeps seeing his own (no flicker).
+check "cat and bob set one step: the authority orders cat's, then bob's" "cat accent, then bob off" py <<'EOF'
+envs = {d: dict(os.environ, FOURS_DATA_DIR=f"{tmp}/{d}", FOURS_USER=who[d]) for d in "bc"}
+pc = subprocess.Popen([bin, "pattern", "step", "kick", "9", "accent"], env=envs["c"], stdout=subprocess.DEVNULL)
+time.sleep(0.06)
+pb = subprocess.Popen([bin, "pattern", "step", "kick", "9", "off"], env=envs["b"], stdout=subprocess.DEVNULL)
+pc.wait(); pb.wait()
+time.sleep(0.8)
+lines = [l for l in run("a", "journal").splitlines() if "pattern.set_step" in l and '"step":8' in l]
+order = ["%s %s" % (l.split()[2], "accent" if '"level":2' in l else "off") for l in lines[-2:]]
+print(", then ".join(order))
+EOF
+check "it ends off everywhere" "off off off" py <<'EOF'
+print(" ".join("off" if kick(d)[8] == "-" else "on" for d in "abc"))
+EOF
+check "bob never showed cat's value: her op changed nothing on his bridge" "cat's op on bob's bridge: no change" py <<'EOF'
+lines = [l for l in run("b", "journal").splitlines() if " cat " in l and "pattern.set_step" in l]
+print("cat's op on bob's bridge: %s" % ("no change" if "->" not in lines[-1] else lines[-1]))
+EOF
+check "cat saw her own value, then bob's" "bob's op on cat's bridge: -> event" py <<'EOF'
+lines = [l for l in run("c", "journal").splitlines() if " bob " in l and "pattern.set_step" in l]
+print("bob's op on cat's bridge: %s" % lines[-1][lines[-1].index("->"):])
+EOF
+check "that is no rollback (bob's edit came last; cat's was ordered as made)" "rolled back 0" on c jam
+check "and the jam agrees" "agree at seq" agree a b c
+
+# ---- a refused edit rolls back ----------------------------------------------
+check "ann removes the bass while bob's cutoff is on its way: it is refused there" "rolled back 1" py <<'EOF'
+run("b", "set", "bass.cutoff", "0.9")
+run("a", "instrument", "rm", "bass")
+time.sleep(0.8)
+st = js("b", "jam")
+print("rolled back %d" % st["rollbacks"])
+EOF
+check "bob's journal says what was rolled back, and why" "replica.rollback" py <<'EOF'
+print([l for l in run("b", "journal").splitlines() if "replica.rollback" in l][-1][:160])
+EOF
+check "(the authority's refusal)" "unknown parameter 'bass.cutoff'" py <<'EOF'
+e = [e for e in js("b", "journal")["entries"] if e["method"] == "replica.rollback"][-1]
+print(e["params"]["error"], [k["key"] for k in e["params"]["keys"]])
+EOF
+check "and the jam agrees" "agree at seq" agree a b c
+
+# Something to hear, from both bridges at once.
+s b pattern set kick "x---x---x-x-x---" &
+s c pattern set sd "----x-------x---"
+wait
+check "everyone agrees at the end" "agree at seq" agree a b c
+check "and renders the same audio" "identical" renders_match a b c
+check "bob's bridge counts what it showed first" "rolled back 1" on b jam
+echo "all $pass checks passed"

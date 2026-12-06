@@ -720,6 +720,47 @@ Performance (`crates/daemon/src/core/perf.rs`):
   agree with no resync; a move from the slow link is due at `t + D` on
   the others within 1 ms by the clock.
 
+### Phase 4 as built
+
+Where the build differs from the design above, or settles what it left
+open (`crates/daemon/src/core/replica.rs`):
+
+- **Which edits.** `Route::Predict` takes `param.set`, the pattern's
+  set/step/note calls, `step.set`, `clip.set|add|remove|update`, lane
+  set/remove, `clip.launch`, and `song.back`, once the bridge has its
+  first snapshot (before
+  that they wait for the authority as in phase 2). Everything else waits
+  as before, `seat.focus` included (focus is not replicated yet).
+- **Prediction** runs the request here, unjournaled (the authority's op
+  is the bridge's journal entry), and diffs the replicated state around
+  it: the changed keys and their values are the edit's overlay entry.
+  The client is answered at once with the bridge's own result. What goes
+  up (`replica.submit`, through the link's queue, so one client's
+  requests stay in order) is the absolute request: a `pattern.toggle_step`
+  as the `pattern.set_step` it became, a launch with its clip resolved.
+  MIDI that edits is still refused on a bridge (the next part).
+- **Confirmed state.** A bridge keeps the authority's replicated state
+  apart (`confirmed`, with who set each key last); ops update it in
+  full and the live state only for keys no edit of ours holds. Hashes
+  are of the confirmed state. An edit leaves the overlay when its op
+  arrives (by op id) or, if it made none, once the bridge reaches the seq
+  the authority answered at; its keys then show the confirmed values
+  unless a later edit of ours holds them. A refusal, or a confirmed value
+  other than the predicted one, is a **rollback**: a `replica.rollback`
+  journal entry (the keys, predicted and authority values, who set them
+  and at which seq, the refusal) and a `rollback` event; the app flashes
+  the knob and says so in its header. A snapshot (a resync or reconnect)
+  puts the overlay back on top; the link resends the edits with their
+  ids and the authority runs each once.
+- **Conflicts.** As the diagram above: two sets of one key end in the
+  authority's order, the later bridge never shows the earlier value, and
+  neither is a rollback.
+- **`4s jam`** shows how many edits were shown first, how many are in
+  flight, and how many were rolled back (`replica.status`: `predicted`,
+  `overlay`, `rollbacks`).
+- **Testing**: `scripts/e2e-jam-optimistic.sh` (two bridges on 80 ms
+  links); see `docs/validation.md`.
+
 ## Impact on the principles
 
 - **Agent-drivable / API parity**: every new method has a CLI command

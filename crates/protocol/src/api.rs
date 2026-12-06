@@ -170,8 +170,18 @@ pub struct ReplicaInfo {
     /// and whether they matched.
     pub checked: Option<u64>,
     pub agree: Option<bool>,
-    /// A bridge's edits sent to the authority and not yet applied here.
+    /// A bridge's edits sent to the authority and not yet answered.
     pub pending: u32,
+    /// A bridge's own edits shown before the authority ordered them (RFC
+    /// 0014 phase 4): those still in its overlay, all it made, and those
+    /// rolled back to the authority's values.
+    #[serde(default)]
+    pub overlay: u32,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub predicted: u64,
+    #[serde(default)]
+    pub rollbacks: u32,
     /// Snapshots a bridge took after joining (gaps, mismatches, reconnects
     /// too old to catch up from ops).
     pub resyncs: u32,

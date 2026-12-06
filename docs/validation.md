@@ -18,6 +18,7 @@ scripts/e2e-jam.sh      # an authority and two bridges agree (RFC 0014)
 scripts/e2e-jam-time.sh # their clocks, and play on the same sample (RFC 0014)
 scripts/e2e-jam-perf.sh # live notes at t + D, held notes, takes (RFC 0014)
 scripts/e2e-jam-knobs.sh # knob moves at t + D, one op per gesture (RFC 0014)
+scripts/e2e-jam-optimistic.sh # a bridge's edits shown first, rollback (RFC 0014)
 cd ui && npm run test:e2e   # Electron app + real 4sd via Playwright
 ```
 
@@ -87,7 +88,13 @@ played into a solo daemon tick for tick. A held key survives a resync
 of its own bridge and is held exactly once on the others.
 `scripts/e2e-jam-knobs.sh` checks that a knob turned on one replica
 never shows elsewhere before `t + D`, reaches the bridges as one op per
-gesture, and leaves the hashes equal. MIDI driver timestamps
+gesture, and leaves the hashes equal.
+`scripts/e2e-jam-optimistic.sh` runs two bridges on simulated 80 ms
+links: a bridge's own edit reads back and renders before the authority
+has it, a toggle goes up as a set, a structural edit waits a round trip,
+two bridges setting one step end in the authority's order with no
+flicker on the winner, a refused edit rolls back (journaled), and the
+hashes and renders agree at the end. MIDI driver timestamps
 (`DriverClock`) are covered by a unit test only (`midi::tests`): no
 harness drives real MIDI ports.
 

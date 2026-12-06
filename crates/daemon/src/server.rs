@@ -302,6 +302,13 @@ async fn handle_text(
             match route {
                 Route::Local => core.lock().unwrap().handle(other, &conn.name, &client, conn.user.as_deref()),
                 Route::Refuse(why) => Err(RpcError::failed(why)),
+                // Shown here at once, then ordered by the authority.
+                Route::Predict => {
+                    let mut c = core.lock().unwrap();
+                    let user = conn.user.clone().unwrap_or_else(|| c.host_user().to_string());
+                    conn.forwarded = true;
+                    c.replica_predict(other, &conn.name, &client, &user, conn.seat.clone())
+                }
                 Route::Forward => {
                     // Named, so the authority never takes it for its own host's.
                     let user = conn.user.clone().unwrap_or_else(|| core.lock().unwrap().host_user().to_string());

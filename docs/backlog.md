@@ -236,6 +236,37 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   (missed note-offs), have no e2e check: the CLI cannot hold a key past
   its own connection, and no harness drops a link for a while. The e2e
   covers the same code with `perf.event` holders and `jam resync`.
+- (2026-12-05, RFC 0014 phase 4) jam optimistic edits, leftovers: (1)
+  `seat.focus` waits for the authority (seat focus is not replicated, see
+  the seats item). (2) A bridge still refuses `transport.record`, so a
+  take is recorded on the authority only. (3) Requests that name no
+  instrument (`step.set`, `clip.add`, ...) are resolved by the authority
+  against the client's focus there, which can differ from the bridge's:
+  the edit then rolls back (send them resolved, as `clip.launch` is). (4)
+  Only knobs flash on a rollback (`data-rolled-back`); steps and clips
+  get the header notice only. (5) A set overwritten by a later edit from
+  someone else is no rollback (the RFC's conflict rule): the bridge that
+  lost shows the winner's value with no flash. (6) An input that makes
+  several requests puts all its predicted keys on the last one. (7) An
+  edit answered while the authority holds its op back for a knob gesture
+  settles at the answer's (older) seq and can show the old value until
+  the gesture's op arrives.
+- (2026-12-05, #73 re-gate review) jam performance: a bridge can set any
+  `user`/`device` on a `perf.event` (`server.rs`), so it can release
+  another player's notes or act under their name; check `user` against
+  the users seated through that bridge. `hold_note` (`core/seats.rs`)
+  calls `ensure_room(1)` but pushes `NoteFrom` + `NoteOn`; use 2.
+  `perf.events` counts duplicate note-ons and note-offs that released
+  nothing, which inflates the late rate's denominator in `4s peers`.
+- (2026-12-05, #74 re-gate review) jam knob moves: when several gestures
+  end in one tick only the last user labels the flushed op (collect
+  them, or label it `perf`); `due` is shown in arrival order while the
+  engine applies timed `SetParam`s in time order, so under jitter the
+  shown value and the engine can briefly disagree (sort `due` by `at`).
+- (2026-12-05, #73 re-gate) e2e: the jam branches lack `0b4a7d0` (the
+  long-song sampler test waits up to 20 s), so that test can time out on
+  a loaded machine; it did once during the #73 gates while other e2e
+  ran.
 - (2026-12-05, RFC 0014 phase 2) jam MIDI: on a bridge, MIDI input that
   edits (mapped knobs, a Block's pads) is refused (`Core::bridge_route`):
   it is resolved against the bridge's seats, which are not the
