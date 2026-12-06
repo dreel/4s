@@ -613,6 +613,10 @@ pub struct Engine {
     wrapped_at: Option<u64>,
     /// Absolute sample position at which it fires.
     next_tick_at: f64,
+    /// A locate made the tick that just fired (at this sample) fire again
+    /// from the located position: launched clips, the click, and its time
+    /// stay the first firing's.
+    refire: Option<u64>,
     /// Samples between the last tick fired and the next.
     tick_len: f64,
     /// Seconds from rendering a sample to hearing it (set by the audio
@@ -687,6 +691,7 @@ impl Engine {
             ended: false,
             wrapped_at: None,
             next_tick_at: 0.0,
+            refire: None,
             tick_len: 1.0,
             output_latency: 0.0,
             click: Click::new(sr),
@@ -1079,10 +1084,16 @@ impl Engine {
                     // The song is at `tick` on the tick nearest this sample:
                     // if one fired just before (a bridge's ticks can fall a
                     // sample either side of the authority's bar line), that
-                    // one was it, and the next is the one after.
+                    // one was it: it fires again now, from `tick`, as the
+                    // same tick of the grid (its notes this much late).
                     let prev = self.next_tick_at - self.tick_len;
-                    let fired = self.tick_len > 0.0 && (self.pos as f64 - prev) < self.tick_len / 2.0;
-                    self.song_pos = tick as u64 + fired as u64;
+                    let fired = self.tick_len > 0.0 && self.tick > 0 && (self.pos as f64 - prev) < self.tick_len / 2.0;
+                    self.song_pos = tick as u64;
+                    if fired {
+                        self.next_tick_at = prev;
+                        self.tick -= 1;
+                        self.refire = Some(prev.ceil() as u64);
+                    }
                     self.ended = false;
                 }
             }
@@ -1427,9 +1438,10 @@ impl Engine {
     /// this position.
     fn fire_tick(&mut self, emit: &mut impl FnMut(Feedback)) {
         let tick = self.tick;
+        let refire = self.refire.take();
         // Beats click from the count-in's first tick; `count_in` is whole
         // bars, so the song's downbeats are the count-in's too.
-        if tick % PPQ as u64 == 0 && (tick < self.count_in || self.globals[METRONOME] >= 0.5) {
+        if refire.is_none() && tick % PPQ as u64 == 0 && (tick < self.count_in || self.globals[METRONOME] >= 0.5) {
             self.click.start(self.sr, tick % TICKS_PER_BAR as u64 == 0);
         }
         if tick < self.count_in {
@@ -1443,7 +1455,7 @@ impl Engine {
         if self.snap_lanes == SnapLanes::Armed {
             self.snap_lanes = SnapLanes::First;
         }
-        let time = self.time();
+        let time = refire.map_or_else(|| self.time(), |at| at as f64 / self.sr as f64);
         let looping = self.song_loop();
         // A range loops when the song reaches its end (playing from past it
         // goes on); the whole song, from anywhere past it.
@@ -1488,6 +1500,8 @@ impl Engine {
             // started; else the placement under the song position (notes
             // end with it).
             let (index, pos, until) = match t.launched {
+                // (They played this tick already.)
+                Some(_) if refire.is_some() => continue,
                 Some((c, since)) => (c, ((song - since) % self.clips[c as usize].length.max(1) as u64) as u32, None),
                 None => {
                     let Some(p) = t.placement_at(song_pos) else {
@@ -1901,6 +1915,35 @@ pub(crate) mod tests {
                 })
                 .unwrap();
             assert!((t * 48000.0 - 102_000.0).abs() <= 1.0, "locate at {at}: tick 792 at sample {}", t * 48000.0);
+        }
+    }
+
+    #[test]
+    fn a_locate_just_after_a_tick_plays_the_located_tick() {
+        // Bar 3 (tick 768) of the arrangement has a kick on its downbeat;
+        // bar 1 has none. Locating there just after a tick fired (or just
+        // before one) plays it at once, on the same grid.
+        for at in [95_999u64, 96_000, 96_001, 96_100] {
+            let mut e = drum_engine();
+            let mut fb = vec![];
+            load_clip(&mut e, 1, drum_event(Voice::Kick, 0, STEP_ON));
+            let _ = e.apply(
+                Command::AddPlacement { slot: 0, placement: Placement { start: 768, length: 384, offset: 0, clip: 1 } },
+                &mut |_| {},
+            );
+            let _ = e.apply(Command::Play { count_in: 0 }, &mut |_| {});
+            let _ = e.schedule(at, Command::Locate { tick: 768 }, &mut |f| fb.push(f));
+            render_secs(&mut e, 2.2, &mut fb);
+            let hits = drum_hits(&fb);
+            let first = hits.first().map(|h| h.1 * 48000.0);
+            assert!(first.is_some_and(|s| (s - at as f64).abs() <= 250.0), "locate at {at}: first kick at {first:?}");
+            assert!(fb.iter().any(|f| matches!(f, Feedback::Step { pos: 768, .. })), "locate at {at}: no step at 768");
+            // The grid did not move: tick 792 still at sample 102000.
+            let t = fb.iter().find_map(|f| match f {
+                Feedback::Step { pos: 792, time, .. } => Some(*time),
+                _ => None,
+            });
+            assert!(t.is_some_and(|t| (t * 48000.0 - 102_000.0).abs() <= 1.0), "locate at {at}: tick 792 at {t:?}");
         }
     }
 
