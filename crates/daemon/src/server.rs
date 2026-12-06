@@ -50,6 +50,18 @@ pub async fn serve(
             }
         });
     }
+    {
+        // Knob moves due, and gestures that ended (`Core::perf_tick`).
+        let core = core.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_millis(10));
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                every.tick().await;
+                core.lock().unwrap().perf_tick();
+            }
+        });
+    }
     let clock = core.lock().unwrap().session_clock();
     let daemon = Arc::new(Daemon { info, shutdown, started: std::time::Instant::now(), jam, clock });
     loop {

@@ -197,9 +197,14 @@ enum Cmd {
     /// (default: now). It plays here at once and, in a jam, on the others
     /// at the stamp plus the playout delay; a take records it at the stamp.
     /// Notes belong to (user, `--device`): a later `4s perf C3 --off` from
-    /// the same user ends one.
+    /// the same user ends one. With `--param <path>`, a knob move instead:
+    /// `4s perf 0.3 --param synth.cutoff` (as `4s set` moves it by hand).
     Perf {
+        /// A note, or with `--param` the value.
+        #[arg(allow_hyphen_values = true)]
         note: String,
+        #[arg(long)]
+        param: Option<String>,
         #[arg(long)]
         off: bool,
         /// Seconds on the authority's session clock (`4s clock`).
@@ -1656,7 +1661,18 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
                 Request::VoiceNoteOff(NoteParams { instrument: instrument.clone(), note, velocity: None }),
             ]
         }
-        Cmd::Perf { note, off, at, instrument, velocity, device } => {
+        Cmd::Perf { note, param: Some(path), at, device, .. } => {
+            let value = note.trim().parse::<f64>().map_err(|_| anyhow!("with --param, give the value as a number: {note}"))?;
+            vec![Request::PerfEvent(PerfEvent {
+                t: *at,
+                user: None,
+                seat: None,
+                device: device.clone(),
+                kind: PerfKind::Param,
+                data: PerfData { path: Some(path.clone()), value: Some(value), ..Default::default() },
+            })]
+        }
+        Cmd::Perf { note, off, at, instrument, velocity, device, .. } => {
             let note = parse_note(note).map_err(|e| anyhow!(e))?;
             vec![Request::PerfEvent(PerfEvent {
                 t: *at,
@@ -1664,7 +1680,7 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
                 seat: None,
                 device: device.clone(),
                 kind: if *off { PerfKind::NoteOff } else { PerfKind::NoteOn },
-                data: PerfData { instrument: instrument.clone(), note: Some(note), velocity: *velocity },
+                data: PerfData { instrument: instrument.clone(), note: Some(note), velocity: *velocity, ..Default::default() },
             })]
         }
         Cmd::Instrument { cmd } => match cmd {
@@ -2710,6 +2726,16 @@ fn print_clock(c: &ClockInfo) {
             p.t
         );
     }
+    if let Some(p) = c.last_param {
+        let tag = if p.late { "late" } else { "on time" };
+        println!(
+            "last knob move shown at {:.6} s, due {:.6} s ({:+.3} ms), {tag}; stamped {:.6} s",
+            p.at,
+            p.due,
+            (p.at - p.due) * 1000.0,
+            p.t
+        );
+    }
 }
 
 fn late_rate(events: u64, late: u64) -> String {
@@ -3599,7 +3625,7 @@ mod tests {
             "metronome on", "render --record --input 0.5:C2",
             "midi models", "midi layout mpk --apply",
             "jam", "jam join ws://127.0.0.1:4440", "jam leave", "jam resync", "jam follow --since 3",
-            "jam submit op1 state.get", "jam ping", "peers", "clock", "jam delay 40ms", "perf C3 --at 1.5",
+            "jam submit op1 state.get", "jam ping", "peers", "clock", "jam delay 40ms", "perf C3 --at 1.5", "perf 0.3 --param synth.cutoff",
         ];
         let mut covered: BTreeSet<&str> = commands.iter().flat_map(|c| methods_for(c)).collect();
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/fixtures/project-v2.json");

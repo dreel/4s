@@ -66,6 +66,11 @@ perf_events: bigint, perf_late: bigint,
  */
 last_perf: PerfPlayed | null, 
 /**
+ * The last knob move of them: when it was made, when it was due here,
+ * and when this replica showed it (its engine has it at `due`).
+ */
+last_param: PerfPlayed | null, 
+/**
  * The notes held here for players (keys down), by user and device.
  */
 held: Array<HeldNote>, };

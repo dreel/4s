@@ -3,4 +3,4 @@
 /**
  * What a performance event does.
  */
-export type PerfKind = "note_on" | "note_off";
+export type PerfKind = "note_on" | "note_off" | "param";

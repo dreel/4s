@@ -143,8 +143,7 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   files still agrees (`core/replica.rs`, `hash_of`). Phase 5's blobs
   remove both. A sampler load from an upload is refused on a bridge.
 - (2026-12-05, RFC 0014 phase 3) jam performance: pitch bend and
-  `voice.trigger` (a gated note) play only where they are played, and
-  knob moves are not performance events yet. A bridge still refuses
+  `voice.trigger` (a gated note) play only where they are played. A bridge still refuses
   `transport.record`, so only the authority records takes. The app's
   notes (`voice.note_on`) go out as device `app`, so two of one user's
   apps on one bridge release each other's notes elsewhere. Late events
@@ -152,6 +151,25 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   `perf:<user>/<device>` with no bridge in them: one user playing the
   same device name from two bridges (the CLI's default `cli`) shares
   one holder, and losing either bridge ends both's notes.
+- (2026-12-05, RFC 0014 phase 3) jam knob moves: the app's knob drags
+  are `param.set` edits (confirmed, one op each), not gestures; a
+  `gesture` flag or a `perf.event` param from the knob component would
+  make them performance. A bridge still refuses MIDI that edits, so its
+  CCs and controller knobs are not gestures yet (only `4s perf --param`
+  is). A bridge player's move is recorded into the authority's take when
+  it is applied there (at `t + D`), not at its stamp. When two players
+  turn one knob, each bridge keeps its own player's values until the op
+  settles it. A gesture's op goes when any knob is still: it carries the
+  other knobs' current values too (the bridges keep those out while
+  values are due for them).
+- (2026-12-05, #73 review) jam held notes: a deferred note-off (a lost
+  bridge's, a stale one's after a catch-up, or on leaving; scheduled
+  `D` + 2 ms ahead so it follows a queued note-on) can cut another
+  player's note-on for the same instrument and note that is due before it
+  (`perf_hold_exactly` releases stale notes before holding the wanted
+  ones, so one catch-up can do this itself). Holding first, or cancelling
+  the off when a new hold arrives, would fix it. And a note played through
+  `4s midi input` on a bridge (an `input:` holder) has no e2e check.
 - (2026-12-05, PR B review) jam performance: `Command::NoteFrom` is engine
   state the next note takes; if the timed queue is full and one of the
   pair goes untimed, or the note is dropped, a later note gets its stamp.

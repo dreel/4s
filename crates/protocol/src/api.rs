@@ -240,6 +240,10 @@ pub struct ClockInfo {
     /// clock), and when this engine played it and was due to (local
     /// session time).
     pub last_perf: Option<PerfPlayed>,
+    /// The last knob move of them: when it was made, when it was due here,
+    /// and when this replica showed it (its engine has it at `due`).
+    #[serde(default)]
+    pub last_param: Option<PerfPlayed>,
     /// The notes held here for players (keys down), by user and device.
     pub held: Vec<HeldNote>,
 }

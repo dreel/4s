@@ -853,6 +853,9 @@ pub struct ReplicaTiming {
 pub enum PerfKind {
     NoteOn,
     NoteOff,
+    /// A knob moved: `data.path` set to `data.value` (a hand's move; its
+    /// final value also reaches every replica as one op).
+    Param,
 }
 
 /// A performance event's data.
@@ -868,10 +871,16 @@ pub struct PerfData {
     /// 0..1 (note-on; default 1).
     #[serde(default)]
     pub velocity: Option<f32>,
+    /// The parameter a `param` event sets, and its value (as `param.set`
+    /// takes it).
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub value: Option<f64>,
 }
 
-/// A live performance event (RFC 0014): a note played, stamped with when
-/// it was played. The replica it was played on (its source) plays it at
+/// A live performance event (RFC 0014): a note played or a knob moved,
+/// stamped with when it was played. The replica it was played on (its source) plays it at
 /// once; every other replica plays it at `t + D` (`jam.delay`), or at once
 /// and counted late if it arrives after that; recording places it at `t`
 /// everywhere.

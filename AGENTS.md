@@ -133,6 +133,9 @@ scripts/check.sh                             # all tests: Rust, codegen, CLI e2e
   live note stamped `t` (here at once, elsewhere at `t + D`; `--off` ends
   it), and `4s peers` shows each bridge's late rate;
   `scripts/e2e-jam-perf.sh` checks playout, held notes, and takes.
+  `4s perf 0.3 --param synth.cutoff` moves a knob as a player does (as a
+  CC or a controller's knob does): elsewhere at `t + D`, and as one op
+  once it is still; `scripts/e2e-jam-knobs.sh` checks it.
 - `4s journal export -o rec.json` saves a session; `4s journal replay rec.json`
   (into an isolated daemon -- it replaces the project) reproduces it and
   checks every step matches. See [docs/journal.md](docs/journal.md).

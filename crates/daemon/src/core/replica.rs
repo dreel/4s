@@ -194,6 +194,10 @@ impl Core {
         if changes.is_empty() && !fresh && timing.is_none() {
             return;
         }
+        // A moving knob's op waits for the gesture's end (`perf_tick`).
+        if !fresh && timing.is_none() && changes.iter().all(|c| self.perf_gesture_key(&c.key)) {
+            return;
+        }
         let op = ReplicaOp {
             seq: entry.seq,
             prev: self.replica.seq,
@@ -205,8 +209,42 @@ impl Core {
             resync: fresh,
             timing,
         };
+        self.replica_send(op, now, origin);
+    }
+
+    /// A knob gesture ended: what the ops held back changed, as one op
+    /// (the seq of the last entry; with no newer entry an op carried it).
+    pub(super) fn replica_flush(&mut self, user: String) {
+        let r = &self.replica;
+        if r.role != Role::Authority || !r.replicating {
+            return;
+        }
+        let seq = self.journal.seq();
+        if seq <= self.replica.seq {
+            return;
+        }
+        let now = self.replica_doc();
+        let changes = journal::diff(&self.replica.sent, &now);
+        if changes.is_empty() {
+            return;
+        }
+        let op = ReplicaOp {
+            seq,
+            prev: self.replica.seq,
+            op: None,
+            user,
+            origin: "perf".into(),
+            method: "param.set".into(),
+            changes,
+            resync: false,
+            timing: None,
+        };
+        self.replica_send(op, now, "perf");
+    }
+
+    fn replica_send(&mut self, op: ReplicaOp, now: Doc, origin: &str) {
         self.replica.sent = now;
-        self.replica.seq = entry.seq;
+        self.replica.seq = op.seq;
         if self.replica.ops.len() == OPS_KEPT {
             self.replica.ops.pop_front();
         }
@@ -332,7 +370,7 @@ impl Core {
 
     /// Seat a bridge's client the first time it sends something: as its
     /// user, in the seat it asked for if this project has it, else by user.
-    fn bridged_hello(&mut self, client: &str, label: &str, user: &str, seat: Option<String>) {
+    pub(super) fn bridged_hello(&mut self, client: &str, label: &str, user: &str, seat: Option<String>) {
         if self.clients.contains_key(client) {
             return;
         }
@@ -568,6 +606,8 @@ impl Core {
                 "transport:playing" => playing = c.after.as_bool(),
                 "transport:locate" => locate = Some(c.after.as_u64().unwrap_or(0) as u32),
                 "jam:delay" => self.timing.delay = c.after.as_f64().map_or(timing::DEFAULT_DELAY, |ms| ms / 1000.0),
+                // A knob in a gesture here: its moves bring it there.
+                k if self.perf_keeps_key(k) => {}
                 k => {
                     tempo |= k == "param:transport.tempo";
                     sets.push((c.key.clone(), c.after.clone()));

@@ -16,4 +16,9 @@ note: number | null,
 /**
  * 0..1 (note-on; default 1).
  */
-velocity: number | null, };
+velocity: number | null, 
+/**
+ * The parameter a `param` event sets, and its value (as `param.set`
+ * takes it).
+ */
+path: string | null, value: number | null, };
