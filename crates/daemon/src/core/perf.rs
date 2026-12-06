@@ -491,6 +491,13 @@ impl Core {
 
     /// The authority lost bridge `conn`: the notes its players hold end,
     /// here and on every other bridge, stamped now.
+    /// A connection that went: knob moves from it still waiting are
+    /// dropped (applied later they would seat its player again, after its
+    /// clients were cleaned up). Whether or not it was a peer yet.
+    pub fn perf_conn_gone(&mut self, conn: u64) {
+        self.perf.due.retain(|d| !matches!(d.by, Some((c, ..)) if c == conn));
+    }
+
     pub fn perf_peer_gone(&mut self, conn: u64) {
         let Some(holders) = self.perf.peers.remove(&conn) else {
             return;

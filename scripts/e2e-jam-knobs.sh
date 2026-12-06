@@ -148,4 +148,18 @@ print(", ".join(out))
 ' a b c
 check "the hashes agree" "agree; resyncs 0, 0" agree a b c
 
+# A bridge that goes while one of its moves is still due on the authority
+# (stamped 1.5 s ahead): the move goes with it, so nothing seats its player
+# again once its clients were cleaned up (a seat named for cat would take
+# that player).
+s a seat create cat
+check "a move still due when its bridge goes is dropped with it: no client of cat's is left" "seat cat after the move was due: []" py '
+t = run("c", "perf", "0.5", "--param", "synth.cutoff")["t"]
+run("c", "perf", "0.55", "--param", "synth.cutoff", "--at", str(t + 1.5))
+subprocess.run([bin, "daemon", "stop", "--force"], env=dict(os.environ, FOURS_DATA_DIR=f"{tmp}/c"), stdin=subprocess.DEVNULL, capture_output=True)
+assert wait(lambda: len(run("a", "peers")["peers"]) == 1, 10), "cat never left"
+time.sleep(1.5 + run("a", "jam")["delay_ms"] / 1000 + 0.5)
+print("seat cat after the move was due: %s" % [s["occupants"] for s in run("a", "seat")["seats"] if s["name"] == "cat"][0])
+' a b c
+
 echo "all $pass checks passed"
