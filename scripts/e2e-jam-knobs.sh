@@ -101,7 +101,7 @@ entries() { # entries <daemon> <method>
   py '
 d, method = ds
 es = [e for e in run(d, "journal", "--limit", "1000")["entries"] if e["method"] == method]
-print(f"{len(es)} {method}: " + ", ".join(sorted({e["user"] for e in es})))
+print(f"ops={len(es)} {method}: " + ", ".join(sorted({e["user"] for e in es})))
 ' "$@"
 }
 agree() {
@@ -114,13 +114,13 @@ print(("agree" if ok else "DIFFER") + "; resyncs " + ", ".join(str(run(d, "jam")
 
 check "bob turns a knob on his bridge: cat's bridge follows D behind, never ahead" " ok" gesture b c synth.cutoff 0.11
 check "and so does the authority" " ok" gesture b a synth.cutoff 0.12
-check "the gestures reach cat's journal as one op each" "2 param.set: bob" entries c param.set
-check "the authority journals every move, as bob's" "24 param.set: bob" entries a param.set
+check "the gestures reach cat's journal as one op each" "ops=2 param.set: bob" entries c param.set
+check "the authority journals every move, as bob's" "ops=24 param.set: bob" entries a param.set
 check "the hashes agree after them, without a resync" "agree; resyncs 0, 0" agree a b c
 check "ann turns one on the authority: bob's bridge follows D behind" " ok" gesture a b synth.resonance 0.13
-check "(one op)" "1 param.set: ann" py '
+check "(one op)" "ops=1 param.set: ann" py '
 es = [e for e in run("b", "journal", "--limit", "1000")["entries"] if e["method"] == "param.set" and e["user"] == "ann"]
-print(f"{len(es)} param.set: ann")' b
+print(f"ops={len(es)} param.set: ann")' b
 check "the hashes agree" "agree; resyncs 0, 0" agree a b c
 # `4s set --gesture` is the app's knob drag: a gesture, not an edit each.
 check "bob's \`4s set --gesture\` moves (as the app's drags) reach cat as one op, ending where he did" "1 op; cat has 0.37" py '
@@ -159,17 +159,20 @@ print(", ".join(out))
 check "the hashes agree" "agree; resyncs 0, 0" agree a b c
 
 # A bridge that goes while one of its moves is still due on the authority
-# (stamped 1.5 s ahead): the move goes with it, so nothing seats its player
-# again once its clients were cleaned up (a seat named for cat would take
-# that player).
+# (stamped 1.5 s ahead): the move is still applied when due (the engines
+# have it queued and the other bridges were sent it), but not as a client
+# of the bridge, which would seat cat's player again once the bridge's
+# clients were cleaned up (a seat named for cat would take it).
 s a seat create cat
-check "a move still due when its bridge goes is dropped with it: no client of cat's is left" "seat cat after the move was due: []" py '
+check "a move still due when its bridge goes: applied, and no client of cat's is left" "seat cat: []; synth.cutoff 0.55 on a, 0.55 on b" py '
 t = run("c", "perf", "0.5", "--param", "synth.cutoff")["t"]
 run("c", "perf", "0.55", "--param", "synth.cutoff", "--at", str(t + 1.5))
 subprocess.run([bin, "daemon", "stop", "--force"], env=dict(os.environ, FOURS_DATA_DIR=f"{tmp}/c"), stdin=subprocess.DEVNULL, capture_output=True)
 assert wait(lambda: len(run("a", "peers")["peers"]) == 1, 10), "cat never left"
 time.sleep(1.5 + run("a", "jam")["delay_ms"] / 1000 + 0.5)
-print("seat cat after the move was due: %s" % [s["occupants"] for s in run("a", "seat")["seats"] if s["name"] == "cat"][0])
+seat = [s["occupants"] for s in run("a", "seat")["seats"] if s["name"] == "cat"][0]
+print("seat cat: %s; synth.cutoff %s on a, %s on b" % (seat, run("a", "get", "synth.cutoff")["value"], run("b", "get", "synth.cutoff")["value"]))
 ' a b c
+check "the hashes agree" "agree; resyncs 0" agree a b
 
 echo "all $pass checks passed"
