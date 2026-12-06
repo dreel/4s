@@ -29,4 +29,10 @@ hash: string, snapshot: ReplicaSnapshot | null, ops: Array<ReplicaOp>,
  * for them (it may have missed a note-off while its link was down).
  * Its own players' notes are not among them.
  */
-held: Array<HeldNote>, };
+held: Array<HeldNote>, 
+/**
+ * The seq of the last event (`EventEnvelope::seq`) `held` includes:
+ * a performance event up to it that reaches the bridge after it asked
+ * to follow is already in `held` (0: unknown, all count).
+ */
+events: number, };
