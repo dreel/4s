@@ -33,8 +33,8 @@ It contains (format version 8; RFC 0004, RFC 0007, RFC 0008, RFC 0009, RFC 0010,
   routes under `mod_routes`: `{source, target, depth}`. Both absent when
   empty.
 - Samplers' samples under `samples`: instrument id -> pad -> a path (all
-  of the file) or `{path, start?, end?, origin?}` (a region in seconds,
-  RFC 0011). Saving puts each sample in the bundle's `samples/` folder and
+  of the file) or `{path, start?, end?, origin?, hash?}` (a region in
+  seconds, RFC 0011; `hash`, the SHA-256 of the file's bytes, RFC 0014). Saving puts each sample in the bundle's `samples/` folder and
   stores the path inside the bundle: all of a WAV file is copied
   (`samples/<id>.<pad>.<file>`); a region, or another format, is written
   as a WAV of the region (`samples/<id>.<pad>.<name>.wav`) with `origin`,
@@ -118,7 +118,9 @@ a track) before anything changes.
   `sequencer.length` (default 16 steps) in ticks. v6 -> v7 (RFC 0010) adds
   `devices` (none in an older project). v7 -> v8 (RFC 0011) lets a sample
   be `{path, start?, end?, origin?}`; a v7 path is read as all of the
-  file.
+  file. v8 -> v9 (RFC 0014 phase 5) adds each sample's `hash`: a v8
+  sample has none, and the daemon hashes its bundle file as it loads it
+  (a save writes it).
 - Parameters are stored by path, so added params take their defaults from the
   parameter registry. Unknown paths are warned about (whether they are kept or
   dropped is decided when building).

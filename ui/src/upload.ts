@@ -21,7 +21,7 @@ export async function uploadFile(file: File): Promise<string | null> {
   for (let offset = 0; offset < size || offset === 0; offset += MAX_UPLOAD_BYTES) {
     const chunk = new Uint8Array(await file.slice(offset, offset + MAX_UPLOAD_BYTES).arrayBuffer());
     const done = offset + MAX_UPLOAD_BYTES >= size;
-    const r = await act(client.call("sample.upload", { upload, name: file.name, offset, data: base64(chunk), done }));
+    const r = await act(client.call("sample.upload", { upload, name: file.name, offset, data: base64(chunk), done, hash: null }));
     if (!r) return null;
     if (done) break;
   }

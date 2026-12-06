@@ -28,6 +28,10 @@ use tokio_tungstenite::tungstenite::Message;
 const ORIGIN: &str = "jam";
 /// How long a client waits for the authority to answer and for the op.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
+/// `replica.hold`'s states.
+const HOLD_NONE: u8 = 0;
+const HOLD_BOTH: u8 = 1;
+const HOLD_UP: u8 = 2;
 /// How long `jam leave` waits for the link to close its connection.
 const LEAVE_WAIT: Duration = Duration::from_secs(2);
 const PING_EVERY: Duration = Duration::from_secs(2);
@@ -137,8 +141,9 @@ pub struct Jam {
     link: Mutex<Option<Link>>,
     sim: Option<SimNet>,
     /// `replica.hold` (tests, on a simulated network): the link's messages
-    /// both ways wait while this is set.
-    hold: watch::Sender<bool>,
+    /// wait while this is set (`HOLD_BOTH`: both ways; `HOLD_UP`: only
+    /// those it sends).
+    hold: watch::Sender<u8>,
     next_op: AtomicU64,
     /// Unique to this daemon process, so op ids never repeat.
     instance: String,
@@ -152,7 +157,7 @@ impl Jam {
         Arc::new(Self {
             link: Mutex::new(None),
             sim,
-            hold: watch::channel(false).0,
+            hold: watch::channel(HOLD_NONE).0,
             next_op: AtomicU64::new(1),
             instance: format!("{:x}.{:x}", std::process::id(), nanos),
             peers: Mutex::new(BTreeMap::new()),
@@ -180,6 +185,11 @@ impl Jam {
             // Edits shown here first go up through the same queue as the
             // others, so a client's requests reach the authority in order.
             c.set_submitter(Some(Submitter(ctl.clone())));
+            // Samples the jam's state names and this bridge lacks are
+            // fetched through the link (phase 5).
+            let (blob_tx, blob_rx) = mpsc::unbounded_channel();
+            c.set_blob_fetch(Some(blob_tx));
+            tokio::spawn(fetch_blobs(core.clone(), ctl.clone(), blob_rx));
             drop(c);
             let (confirmed_tx, confirmed) = watch::channel(0);
             let status = Arc::new(Mutex::new(LinkStatus::default()));
@@ -215,6 +225,7 @@ impl Jam {
         {
             let mut c = core.lock().unwrap();
             c.set_submitter(None);
+            c.set_blob_fetch(None);
             c.replica_become_authority();
         }
         tracing::info!("left the jam at {}", link.url);
@@ -236,18 +247,23 @@ impl Jam {
     /// every message the link sends or receives until released, then
     /// deliver them in order. Tests use it to have an edit in flight, or
     /// another's op not here yet, for as long as they look.
-    pub fn hold(&self, core: &Shared, on: bool) -> Result<ReplicaInfo, RpcError> {
+    pub fn hold(&self, core: &Shared, on: bool, up_only: bool) -> Result<ReplicaInfo, RpcError> {
         if self.sim.is_none() {
             return Err(RpcError::failed("holding the link is for testing on a simulated network (4sd --sim-network)"));
         }
-        self.hold.send_replace(on);
-        tracing::info!("jam link {}", if on { "held" } else { "released" });
+        let state = match (on, up_only) {
+            (false, _) => HOLD_NONE,
+            (true, false) => HOLD_BOTH,
+            (true, true) => HOLD_UP,
+        };
+        self.hold.send_replace(state);
+        tracing::info!("jam link {}", ["released", "held", "held going up"][state as usize]);
         Ok(self.status(core))
     }
 
     pub fn status(&self, core: &Shared) -> ReplicaInfo {
         let mut info = core.lock().unwrap().replica_info();
-        info.held = *self.hold.borrow();
+        info.held = *self.hold.borrow() != HOLD_NONE;
         if let Some(l) = &*self.link.lock().unwrap() {
             let s = l.status.lock().unwrap();
             info.url = Some(l.url.clone());
@@ -413,7 +429,7 @@ async fn run(
     confirmed: watch::Sender<u64>,
     status: Arc<Mutex<LinkStatus>>,
     sim: Option<SimNet>,
-    hold: watch::Receiver<bool>,
+    hold: watch::Receiver<u8>,
 ) {
     let mut dice = Dice::new();
     let mut waiting: Vec<(ReplicaSubmitParams, Option<Reply<ReplicaSubmitResult>>)> = Vec::new();
@@ -480,7 +496,7 @@ struct Session<'a> {
     status: &'a Mutex<LinkStatus>,
     waiting: &'a mut Vec<(ReplicaSubmitParams, Option<Reply<ReplicaSubmitResult>>)>,
     sim: Option<SimNet>,
-    hold: watch::Receiver<bool>,
+    hold: watch::Receiver<u8>,
     dice: &'a mut Dice,
 }
 
@@ -509,6 +525,56 @@ impl Outbox {
         self.next_id += 1;
         self.pending.insert(self.next_id, Pending::Clock);
         self.msgs.push(Out::Clock(self.next_id));
+    }
+}
+
+/// A bridge's fetcher (phase 5): each sample the jam's state names that
+/// is not here is fetched from the authority, a chunk at a time
+/// (`blob.get`), one sample after another, trying again (backing off) while
+/// a pad still waits for it; the core checks its hash, keeps it, and gives
+/// it to the pads. Ends when the link is left.
+async fn fetch_blobs(core: Shared, ctl: mpsc::UnboundedSender<Ctl>, mut wanted: mpsc::UnboundedReceiver<(String, String)>) {
+    while let Some((hash, _)) = wanted.recv().await {
+        let mut wait = Duration::from_millis(250);
+        while core.lock().unwrap().blob_still_wanted(&hash) {
+            let why = match fetch_blob(&ctl, &hash).await {
+                Ok(bytes) => match core.lock().unwrap().blob_arrived(&hash, &bytes) {
+                    Ok(()) => break,
+                    Err(e) => e,
+                },
+                Err(e) => e,
+            };
+            tracing::warn!("blob {hash}: {why}; trying again in {:.1} s", wait.as_secs_f64());
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(5));
+        }
+    }
+}
+
+/// All of a sample's bytes, from the authority.
+async fn fetch_blob(ctl: &mpsc::UnboundedSender<Ctl>, hash: &str) -> Result<Vec<u8>, String> {
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        let (tx, rx) = oneshot::channel();
+        let req = json!({ "method": "blob.get", "params": BlobGetParams { hash: hash.to_string(), offset: bytes.len() as u64 } });
+        ctl.send(Ctl::Call(req, tx)).map_err(|_| "the link is gone".to_string())?;
+        let r = tokio::time::timeout(ANSWER_WAIT, rx)
+            .await
+            .map_err(|_| "the authority did not answer in time".to_string())?
+            .map_err(|_| "the link dropped".to_string())?
+            .map_err(|e| e.message)?;
+        let chunk: BlobChunk = serde_json::from_value(r).map_err(|e| format!("blob.get: {e}"))?;
+        if chunk.size > MAX_UPLOAD_TOTAL_BYTES {
+            return Err(format!("{} bytes: over {} MB", chunk.size, MAX_UPLOAD_TOTAL_BYTES / 1024 / 1024));
+        }
+        let data = base64_decode(&chunk.data)?;
+        if chunk.offset != bytes.len() as u64 || (data.is_empty() && (bytes.len() as u64) < chunk.size) {
+            return Err("the authority sent a chunk out of place".into());
+        }
+        bytes.extend_from_slice(&data);
+        if bytes.len() as u64 >= chunk.size {
+            return Ok(bytes);
+        }
     }
 }
 
@@ -552,7 +618,7 @@ type Incoming = Result<Message, tokio_tungstenite::tungstenite::Error>;
 fn wire(
     ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     sim: Option<SimNet>,
-    hold: watch::Receiver<bool>,
+    hold: watch::Receiver<u8>,
 ) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<Incoming>, oneshot::Receiver<()>, Tasks) {
     let (mut sink, mut source) = ws.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
@@ -565,10 +631,11 @@ fn wire(
         // Stamped when sent, then held for the network's delay.
         let (delayed_tx, mut delayed) = mpsc::unbounded_channel::<(tokio::time::Instant, String)>();
         let mut held = hold_out;
+        let up = |h: &u8| *h == HOLD_NONE;
         let deliver = tokio::spawn(async move {
             while let Some((at, text)) = delayed.recv().await {
                 sleep_until_precisely(at).await;
-                let _ = held.wait_for(|h| !*h).await;
+                let _ = held.wait_for(up).await;
                 if sink.send(Message::text(text)).await.is_err() {
                     break;
                 }
@@ -590,10 +657,11 @@ fn wire(
         let (delayed_tx, mut delayed) = mpsc::unbounded_channel::<(tokio::time::Instant, Incoming)>();
         let in_tx2 = in_tx.clone();
         let mut held = hold;
+        let down = |h: &u8| *h != HOLD_BOTH;
         let deliver = tokio::spawn(async move {
             while let Some((at, m)) = delayed.recv().await {
                 sleep_until_precisely(at).await;
-                let _ = held.wait_for(|h| !*h).await;
+                let _ = held.wait_for(down).await;
                 if in_tx2.send(m).is_err() {
                     break;
                 }

@@ -33,4 +33,14 @@ file_seconds: number,
  * For a project's own copy of a region: the file and region it was
  * cut from, to edit again if that file is still there.
  */
-origin: SampleOrigin | null, };
+origin: SampleOrigin | null, 
+/**
+ * The SHA-256 of the file's bytes (RFC 0014): replicas find the
+ * sample by it.
+ */
+hash: string | null, 
+/**
+ * On a bridge, the sample is still on its way from the authority
+ * (`blob.get`): the pad is silent until it is here.
+ */
+downloading: boolean, };

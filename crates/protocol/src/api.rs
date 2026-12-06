@@ -194,15 +194,36 @@ pub struct ReplicaInfo {
     /// play a player's live events.
     pub delay_ms: f64,
     /// A bridge's link is held (`replica.hold`, tests on a simulated
-    /// network): nothing goes up or comes down until it is released.
+    /// network): nothing goes up (and, unless `up_only`, nothing comes
+    /// down) until it is released.
     #[serde(default)]
     pub held: bool,
+    /// Samples a bridge is fetching from its authority (`blob.get`).
+    #[serde(default)]
+    pub blobs_wanted: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 pub struct ReplicaHoldParams {
     /// Hold (true) or release (false).
     pub on: bool,
+    /// Hold only what goes up to the authority (what comes down still
+    /// arrives): a test sees what the bridge does with an op while its
+    /// own requests (a `blob.get`) wait.
+    #[serde(default)]
+    pub up_only: bool,
+}
+
+/// A chunk of a sample file by its SHA-256 (RFC 0014): from this daemon's
+/// blob cache, or a sample it has loaded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct BlobGetParams {
+    /// SHA-256, 64 lowercase hex digits.
+    pub hash: String,
+    /// Where the chunk starts (default 0).
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub offset: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -670,6 +691,10 @@ pub struct SampleUploadParams {
     pub data: String,
     #[serde(default)]
     pub done: bool,
+    /// With the last chunk: the SHA-256 (hex) the whole file must have;
+    /// an upload whose bytes do not is refused (and nothing kept).
+    #[serde(default)]
+    pub hash: Option<String>,
 }
 
 /// An audio file on the engine host.
@@ -1718,8 +1743,13 @@ api! {
     /// Load an audio file (or a region of it) on the engine host, or just
     /// uploaded, into a sampler's pad.
     SamplerLoad = "sampler.load" (SamplerLoadParams) -> crate::device::SamplerInfo;
-    /// Send a file to the engine host, a chunk at a time (RFC 0011).
+    /// Send a file to the engine host, a chunk at a time (RFC 0011). The
+    /// last chunk's answer has the file's SHA-256; given `hash`, the
+    /// upload is refused unless its bytes have it.
     SampleUpload = "sample.upload" (SampleUploadParams) -> crate::device::SampleUploadResult;
+    /// A chunk of a sample file by its SHA-256 (RFC 0014): bridges fetch
+    /// the samples the jam's state names from their authority with it.
+    BlobGet = "blob.get" (BlobGetParams) -> crate::device::BlobChunk;
     /// An audio file on the engine host: its length and format.
     SampleInfo = "sample.info" (SampleInfoParams) -> crate::device::SampleInfo;
     /// A waveform overview of an audio file on the engine host.
@@ -1943,8 +1973,8 @@ api! {
     /// Take a fresh snapshot from the authority.
     ReplicaResync = "replica.resync" (Empty) -> ReplicaInfo;
     /// Testing, on a bridge started with `--sim-network`: hold every
-    /// message its link sends or receives (`on`), or release them, in
-    /// order. Local clients only.
+    /// message its link sends or receives (`on`; only those it sends with
+    /// `up_only`), or release them, in order. Local clients only.
     ReplicaHold = "replica.hold" (ReplicaHoldParams) -> ReplicaInfo;
     /// Bridge to authority: catch up (a snapshot or the ops since a seq)
     /// and receive `replica_op` and `replica_hash` events from now on.
@@ -1999,7 +2029,7 @@ impl Method {
             // (journaled when it runs), so this list is no allow-list for
             // it (the assistant refuses `replica.*`).
             | ReplicaStatus | ReplicaJoin | ReplicaLeave | ReplicaResync | ReplicaHold | ReplicaFollow | ReplicaSubmit
-            | ReplicaPing | SessionPeers | ClockPing | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop => true,
+            | ReplicaPing | SessionPeers | ClockPing | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop | BlobGet => true,
             ParamSet | TransportPlay | TransportStop | TransportRecord | TransportLocate | ClipNew
             | ClipDuplicate | ClipRename | ClipDelete | ClipSelect | ClipLaunch | SongPlace | SongRemove
             | SongMove | SongBack

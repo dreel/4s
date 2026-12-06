@@ -62,6 +62,10 @@ struct Args {
     /// recently used are dropped (and decoded again when needed) past it.
     #[arg(long, env = "FOURS_SAMPLE_CACHE_MB", default_value_t = core::DEFAULT_SAMPLE_CACHE_MB)]
     sample_cache_mb: usize,
+    /// The size cap of a bridge's cache of the jam's sample files (RFC 0014
+    /// phase 5), in MB: the least recently used that no pad plays go first.
+    #[arg(long, env = "FOURS_BLOB_CACHE_MB", default_value_t = core::DEFAULT_BLOB_CACHE_MB)]
+    blob_cache_mb: f64,
     /// Join the jam of the authority at this URL as a bridge (RFC 0014),
     /// e.g. ws://studio.local:4440. Its project replaces this one.
     #[arg(long)]
@@ -184,6 +188,7 @@ fn run(args: Args) -> Result<()> {
         clock,
     )));
     core.lock().expect("core").set_sample_cache_mb(args.sample_cache_mb);
+    core.lock().expect("core").set_blob_cache_mb(args.blob_cache_mb);
     tracing::info!("data dir: {}", data_dir.display());
 
     if let Some(p) = &args.project {

@@ -4,4 +4,10 @@ export type ReplicaHoldParams = {
 /**
  * Hold (true) or release (false).
  */
-on: boolean, };
+on: boolean, 
+/**
+ * Hold only what goes up to the authority (what comes down still
+ * arrives): a test sees what the bridge does with an op while its
+ * own requests (a `blob.get`) wait.
+ */
+up_only: boolean, };

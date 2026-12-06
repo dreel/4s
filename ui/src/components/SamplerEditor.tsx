@@ -52,7 +52,13 @@ function PadControls({
         className={`w-28 h-8 px-2 rounded border text-left text-xs truncate ${
           selected ? "bg-zinc-800 border-amber-500/70" : "bg-zinc-900 border-zinc-800 hover:border-zinc-600"
         } ${sample ? "text-zinc-200" : "text-zinc-600"}`}
-        title={sample ? `${sample.name} (${sample.seconds.toFixed(2)} s): click to audition and select` : `${row.name}: no sample`}
+        title={
+          sample?.downloading
+            ? `${sample.name}: on its way from the jam's authority (silent until it is here)`
+            : sample
+              ? `${sample.name} (${sample.seconds.toFixed(2)} s): click to audition and select`
+              : `${row.name}: no sample`
+        }
         data-testid={`pad-${id}-${pad}`}
         onClick={() => {
           onSelect();
@@ -61,6 +67,11 @@ function PadControls({
       >
         <span className="text-zinc-500 mr-1">{pad}</span>
         {sample?.name ?? "empty"}
+        {sample?.downloading && (
+          <span className="ml-1 text-amber-400" data-testid={`pad-downloading-${id}-${pad}`}>
+            downloading
+          </span>
+        )}
       </button>
       <label className="px-1.5 h-6 flex items-center rounded border border-zinc-700 text-[10px] text-zinc-400 hover:border-zinc-500 cursor-pointer" title="load an audio file">
         load
@@ -85,7 +96,8 @@ export function SamplerEditor({ id }: { id: string }) {
   /** The pad just loaded with the start of a longer file, whose editor
    * opens on the whole file; `n` counts loads, so each opens it anew. */
   const [cut, setCut] = useState<{ pad: number; n: number; path: string } | null>(null);
-  const loaded = useApp((s) => !!s.snapshot?.samplers.find((x) => x.instrument === id)?.pads.some((x) => x.pad === pad));
+  // (A pad whose sample is still on its way has no waveform here yet.)
+  const loaded = useApp((s) => !!s.snapshot?.samplers.find((x) => x.instrument === id)?.pads.some((x) => x.pad === pad && !x.downloading));
   const p = (name: string) => `${id}.${pad}.${name}`;
   return (
     <div className="flex flex-col gap-3" data-testid={`sampler-editor-${id}`}>

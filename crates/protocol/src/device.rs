@@ -203,6 +203,10 @@ pub const SAMPLER_PADS: u32 = 16;
 pub const MAX_UPLOAD_BYTES: usize = 11 * 1024 * 1024;
 /// The largest file an upload can send, in chunks.
 pub const MAX_UPLOAD_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+/// The largest chunk of a `blob.get` (and of the uploads a bridge sends
+/// its authority), decoded: small, so a sample on its way does not hold
+/// up the live events that share the jam's link for long.
+pub const BLOB_CHUNK_BYTES: usize = 256 * 1024;
 
 /// A loaded pad of a sampler (RFC 0010, regions RFC 0011).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -223,6 +227,14 @@ pub struct SamplerPad {
     /// For a project's own copy of a region: the file and region it was
     /// cut from, to edit again if that file is still there.
     pub origin: Option<SampleOrigin>,
+    /// The SHA-256 of the file's bytes (RFC 0014): replicas find the
+    /// sample by it.
+    #[serde(default)]
+    pub hash: Option<String>,
+    /// On a bridge, the sample is still on its way from the authority
+    /// (`blob.get`): the pad is silent until it is here.
+    #[serde(default)]
+    pub downloading: bool,
 }
 
 /// Where a region came from: a file on the engine host and the seconds
@@ -379,6 +391,23 @@ pub struct SampleUploadResult {
     pub received: u64,
     /// Once done: where the file is stored on the engine host.
     pub path: Option<String>,
+    /// Once done: the SHA-256 of the file's bytes (hex).
+    #[serde(default)]
+    pub hash: Option<String>,
+}
+
+/// A chunk of a sample file by content (`blob.get`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct BlobChunk {
+    pub hash: String,
+    /// The whole file's size, in bytes.
+    #[ts(type = "number")]
+    pub size: u64,
+    /// Where this chunk starts.
+    #[ts(type = "number")]
+    pub offset: u64,
+    /// The bytes, base64 (at most `BLOB_CHUNK_BYTES` decoded).
+    pub data: String,
 }
 
 /// A sampler's loaded pads.

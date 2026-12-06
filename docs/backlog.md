@@ -136,12 +136,29 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   their end (`offline.rs`), but not the `Live` feedback of an input note
   clamped to the render's end, so a take can hold a note that starts at
   the very end.
-- (2026-12-05, RFC 0014 phase 2) jam samples: the snapshot and ops carry
-  the authority's sample paths; a bridge loads a pad only if the file is
-  at that path on its machine and skips it otherwise (warned in its log).
-  `sample:` keys are left out of the jam's hash so a bridge without the
-  files still agrees (`core/replica.rs`, `hash_of`). Phase 5's blobs
-  remove both. A sampler load from an upload is refused on a bridge.
+- (2026-12-05, RFC 0014 phase 5) jam samples, leftovers: (1) the app's
+  `downloading` badge on a pad has no UI e2e (the CLI e2e checks
+  `sampler.get`'s flag). (2) A bridge that leaves the jam while pads are
+  still downloading keeps them silent; it should drop them or keep
+  fetching. (3) Recording on a bridge is still refused (a take's
+  samples are not involved, but its notes are the phase-3 item below).
+  (4) The fetcher asks for one blob at a time; a jam with many large
+  samples fills a late joiner slowly. (5) `blob.get` reads its chunk
+  from disk while holding the core (up to 256 KiB a call; the first call
+  for a pad's file also hashes it there).
+- (2026-12-05, #75 and #76 gate reviews, left for later) (1) A rollback
+  settled inside `replica_apply` is journaled twice: in the
+  `replica.rollback` entry and in the op entry's `changes` (take the op's
+  diff before settling). (2) A `pattern.toggle_step` whose result does not
+  parse stays shown and is never sent (send the toggle, or roll it back).
+  (3) A predicted request whose dispatch fails partway leaves the keys it
+  changed shown, neither overlaid nor sent. (4) `PROTOCOL_VERSION` skips
+  16 on the stack. (5) `replica_become_bridge` does not reset `link_up`
+  (`set_link_up(false)` next to `clock_reset()`). (6) MIDI learn refused
+  on a bridge has no e2e check. (7) `docs/rpc.md` does not say that on a
+  bridge `controller.press|knob` act on the bridge's own host seat, focus
+  and page. (8) `core.rs`'s gesture arm is also the solo path; a comment
+  would say so.
 - (2026-12-05, RFC 0014 phase 3) jam performance: pitch bend and
   `voice.trigger` (a gated note) play only where they are played. A bridge still refuses
   `transport.record`, so only the authority records takes. The app's
@@ -256,7 +273,7 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   the gesture's op arrives. (8) `controller.press` and Block presses go
   up as `step.set` / `clip.launch` / `song.back`, so the authority's
   journal shows those, not the press.
-- (2026-12-06, #75 final review) jam optimistic edits: the route is
+- (2026-12-05, #75 final review) jam optimistic edits: the route is
   decided under one core lock and `replica_predict` runs under another,
   so a `jam leave` in between predicts on what is now an authority (no
   journal entry, an overlay entry never settled; decide and predict under
@@ -267,7 +284,7 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   which the authority may allocate differently. `useRecent`
   (`ui/src/store.ts`) resets its timer on every render (depend on `at`
   and `ms` only).
-- (2026-12-06, part 2 review) jam MIDI: `controller.knob` on a bridge
+- (2026-12-05, part 2 review) jam MIDI: `controller.knob` on a bridge
   (`page_knob` with no key, captured as a predicted `param.set`) has no
   e2e check; e2e-jam-optimistic.sh covers the Block-knob MIDI path only.
   An edit shown first on a bridge whose authority restarted can be
@@ -280,19 +297,19 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   `param.set` when the session ends with moves in flight). The link-down
   check kills the authority and waits up to 30 s for it to come back:
   slow on a loaded runner.
-- (2026-12-06, #75/#76 CI) jam e2e timing: the jam scripts as they are
+- (2026-12-05, #75/#76 CI) jam e2e timing: the jam scripts as they are
   on #71-#74's own branches still read inside timing windows (fixed from
   #75 up: `4s jam hold`, polling, wider playout delays); a CI run of one
   of those branches alone can flake until the stack merges. The clock
   checks in `e2e-jam-time.sh` (within 1 ms) and the sample-exact `t + D`
   checks measure real time by design: a very loaded runner can still
   fail them.
-- (2026-12-06, #75 CI) jam optimistic edits: an edit that changes
+- (2026-12-05, #75 CI) jam optimistic edits: an edit that changes
   nothing here (a step set to what it already is) holds no key, so an op
   from someone else for that key that the authority orders before it
   shows here until the edit's own op comes back (a flicker; it ends
   right). Hold the keys the request names even when unchanged.
-- (2026-12-06, part 1 re-gate review) jam optimistic edits: a
+- (2026-12-05, part 1 re-gate review) jam optimistic edits: a
   `clip.launch` / `song.back` shown first switches the bridge's engine
   about half a round trip before the authority runs it, so near a launch
   boundary they can switch a boundary apart with no rollback (forward
@@ -359,7 +376,7 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 - (2026-12-05, RFC 0014 phase 2 review) jam e2e: the lossy-link step
   checks `resyncs 0` but not that the link dropped at all; at loss 0.1 it
   always has so far, but the check should require drops > 0.
-- (2026-12-06, #74 re-gate review) jam knob moves: a `param` perf
+- (2026-12-05, #74 re-gate review) jam knob moves: a `param` perf
   event on a bridge whose link is down (or one the authority refuses)
   still changes the bridge's replicated state through
   `set_param_by_hand`, and the link drops the event, so the bridge

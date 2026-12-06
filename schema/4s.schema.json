@@ -16,6 +16,7 @@
     "device.move",
     "sampler.get",
     "sampler.load",
+    "blob.get",
     "sample.info",
     "sample.peaks",
     "sample.play",
@@ -2349,6 +2350,11 @@
       "SamplerPad": {
         "description": "A loaded pad of a sampler (RFC 0010, regions RFC 0011).",
         "properties": {
+          "downloading": {
+            "default": false,
+            "description": "On a bridge, the sample is still on its way from the authority\n(`blob.get`): the pad is silent until it is here.",
+            "type": "boolean"
+          },
           "end": {
             "format": "double",
             "type": "number"
@@ -2357,6 +2363,14 @@
             "description": "The whole file's length.",
             "format": "double",
             "type": "number"
+          },
+          "hash": {
+            "default": null,
+            "description": "The SHA-256 of the file's bytes (RFC 0014): replicas find the\nsample by it.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "description": "The file's name, without its folders.",
@@ -3169,6 +3183,13 @@
               "null"
             ]
           },
+          "hash": {
+            "description": "The SHA-256 of the file's bytes (hex), by which a jam's replicas\nfind it (format 9).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "origin": {
             "anyOf": [
               {
@@ -3409,8 +3430,8 @@
     "title": "ProjectFile",
     "type": "object"
   },
-  "project_format_version": 8,
-  "protocol_version": 17,
+  "project_format_version": 9,
+  "protocol_version": 18,
   "read_only_methods": [
     "session.hello",
     "state.get",
@@ -3424,6 +3445,7 @@
     "device.list",
     "sampler.get",
     "sample.upload",
+    "blob.get",
     "sample.info",
     "sample.peaks",
     "sample.analyze",
@@ -3470,6 +3492,26 @@
         },
         "required": [
           "requests"
+        ],
+        "type": "object"
+      },
+      "BlobGetParams": {
+        "description": "A chunk of a sample file by its SHA-256 (RFC 0014): from this daemon's\nblob cache, or a sample it has loaded.",
+        "properties": {
+          "hash": {
+            "description": "SHA-256, 64 lowercase hex digits.",
+            "type": "string"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Where the chunk starts (default 0).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hash"
         ],
         "type": "object"
       },
@@ -5632,6 +5674,13 @@
               "null"
             ]
           },
+          "hash": {
+            "description": "The SHA-256 of the file's bytes (hex), by which a jam's replicas\nfind it (format 9).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "origin": {
             "anyOf": [
               {
@@ -5979,6 +6028,11 @@
           "on": {
             "description": "Hold (true) or release (false).",
             "type": "boolean"
+          },
+          "up_only": {
+            "default": false,
+            "description": "Hold only what goes up to the authority (what comes down still\narrives): a test sees what the bridge does with an op while its\nown requests (a `blob.get`) wait.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6294,6 +6348,14 @@
           "done": {
             "default": false,
             "type": "boolean"
+          },
+          "hash": {
+            "default": null,
+            "description": "With the last chunk: the SHA-256 (hex) the whole file must have;\nan upload whose bytes do not is refused (and nothing kept).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "description": "The file's name.",
@@ -7432,7 +7494,7 @@
         "type": "object"
       },
       {
-        "description": "Send a file to the engine host, a chunk at a time (RFC 0011).",
+        "description": "Send a file to the engine host, a chunk at a time (RFC 0011). The\nlast chunk's answer has the file's SHA-256; given `hash`, the\nupload is refused unless its bytes have it.",
         "properties": {
           "method": {
             "const": "sample.upload",
@@ -7440,6 +7502,23 @@
           },
           "params": {
             "$ref": "#/$defs/SampleUploadParams"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "A chunk of a sample file by its SHA-256 (RFC 0014): bridges fetch\nthe samples the jam's state names from their authority with it.",
+        "properties": {
+          "method": {
+            "const": "blob.get",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/BlobGetParams"
           }
         },
         "required": [
@@ -9029,7 +9108,7 @@
         "type": "object"
       },
       {
-        "description": "Testing, on a bridge started with `--sim-network`: hold every\nmessage its link sends or receives (`on`), or release them, in\norder. Local clients only.",
+        "description": "Testing, on a bridge started with `--sim-network`: hold every\nmessage its link sends or receives (`on`; only those it sends with\n`up_only`), or release them, in order. Local clients only.",
         "properties": {
           "method": {
             "const": "replica.hold",
@@ -10396,6 +10475,11 @@
       "SamplerPad": {
         "description": "A loaded pad of a sampler (RFC 0010, regions RFC 0011).",
         "properties": {
+          "downloading": {
+            "default": false,
+            "description": "On a bridge, the sample is still on its way from the authority\n(`blob.get`): the pad is silent until it is here.",
+            "type": "boolean"
+          },
           "end": {
             "format": "double",
             "type": "number"
@@ -10404,6 +10488,14 @@
             "description": "The whole file's length.",
             "format": "double",
             "type": "number"
+          },
+          "hash": {
+            "default": null,
+            "description": "The SHA-256 of the file's bytes (RFC 0014): replicas find the\nsample by it.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "description": "The file's name, without its folders.",

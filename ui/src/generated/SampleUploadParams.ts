@@ -22,4 +22,9 @@ offset: number,
 /**
  * This chunk, base64 (at most `MAX_UPLOAD_BYTES` decoded).
  */
-data: string, done: boolean, };
+data: string, done: boolean, 
+/**
+ * With the last chunk: the SHA-256 (hex) the whole file must have;
+ * an upload whose bytes do not is refused (and nothing kept).
+ */
+hash: string | null, };

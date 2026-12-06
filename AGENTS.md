@@ -140,7 +140,11 @@ scripts/check.sh                             # all tests: Rust, codegen, CLI e2e
   edits and its Block's presses show at once and go up as absolute sets;
   `4s jam` counts those shown first and rolled back, and a rollback is a
   `replica.rollback` journal entry; `scripts/e2e-jam-optimistic.sh`
-  checks it.
+  checks it. Samples travel by SHA-256: a load on a bridge goes to the
+  authority first, and the other bridges fetch the file into their blob
+  cache (`<data-dir>/blobs/`; `4s blob get <hash> -o file` fetches one
+  by hand; a pad on its way says `downloading` in `4s sampler`);
+  `scripts/e2e-jam-samples.sh` checks it.
 - `4s journal export -o rec.json` saves a session; `4s journal replay rec.json`
   (into an isolated daemon -- it replaces the project) reproduces it and
   checks every step matches. See [docs/journal.md](docs/journal.md).

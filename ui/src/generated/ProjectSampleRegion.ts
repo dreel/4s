@@ -10,4 +10,9 @@ start?: number | null, end?: number | null,
  * For the bundle's copy of a region: the file and region it was cut
  * from (on the engine host that saved it).
  */
-origin?: SampleOrigin | null, };
+origin?: SampleOrigin | null, 
+/**
+ * The SHA-256 of the file's bytes (hex), by which a jam's replicas
+ * find it (format 9).
+ */
+hash?: string | null, };

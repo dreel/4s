@@ -254,7 +254,7 @@ async fn handle_text(
         }
         Request::ReplicaLeave(_) => daemon.jam.leave(core).await.map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaResync(_) => daemon.jam.resync(core).map(|i| serde_json::to_value(i).unwrap()),
-        Request::ReplicaHold(p) => daemon.jam.hold(core, p.on).map(|i| serde_json::to_value(i).unwrap()),
+        Request::ReplicaHold(p) => daemon.jam.hold(core, p.on, p.up_only).map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaFollow(p) => follow(core, daemon, conn, tx, p),
         Request::ReplicaSubmit(p) => {
             let client = format!("bridge:{}/{}", conn.id, p.client);
@@ -318,10 +318,78 @@ async fn handle_text(
                     let request = serde_json::to_value(&other).unwrap();
                     daemon.jam.forward(request, &client, &conn.name, &user, conn.seat.clone()).await
                 }
+                Route::Upload => {
+                    let Request::SamplerLoad(p) = other else { unreachable!("only a sampler load is uploaded") };
+                    let user = conn.user.clone().unwrap_or_else(|| core.lock().unwrap().host_user().to_string());
+                    conn.forwarded = true;
+                    bridge_sampler_load(core, daemon, p, &client, &conn.name, &user, conn.seat.clone()).await
+                }
             }
         }
     };
     (reply(result), shutdown)
+}
+
+/// A sampler load on a bridge (RFC 0014 phase 5): the file is here (a path
+/// on this host, or an upload to it). Its bytes go into this bridge's blob
+/// cache and up to the authority (`sample.upload`, in small chunks, the
+/// authority checking they hash as they should), then the load goes there,
+/// naming that upload. The op it makes names the sample by its hash, which
+/// this bridge has; the other replicas fetch it (`blob.get`).
+async fn bridge_sampler_load(
+    core: &Shared,
+    daemon: &Daemon,
+    mut p: SamplerLoadParams,
+    client: &str,
+    origin: &str,
+    user: &str,
+    seat: Option<String>,
+) -> Result<Value, RpcError> {
+    let file = {
+        let c = core.lock().unwrap();
+        match (&p.path, &p.upload) {
+            (Some(path), None) => c.resolve_data_path(path),
+            (None, Some(token)) => c.upload_file(token)?,
+            _ => return Err(RpcError::invalid("give a path or an upload")),
+        }
+    };
+    let meta = tokio::fs::metadata(&file).await.map_err(|e| RpcError::invalid(format!("{}: {e}", file.display())))?;
+    if !meta.is_file() || meta.len() > MAX_UPLOAD_TOTAL_BYTES {
+        return Err(RpcError::invalid(format!(
+            "{}: not a file, or over {} MB",
+            file.display(),
+            MAX_UPLOAD_TOTAL_BYTES / 1024 / 1024
+        )));
+    }
+    let bytes = tokio::fs::read(&file).await.map_err(|e| RpcError::invalid(format!("{}: {e}", file.display())))?;
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "sample.wav".into());
+    let hash = core.lock().unwrap().blob_keep_own(&name, &bytes).map_err(RpcError::failed)?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let token = format!("bridge-{}-{nanos:x}", std::process::id());
+    let chunks: Vec<&[u8]> = if bytes.is_empty() { vec![&bytes[..]] } else { bytes.chunks(BLOB_CHUNK_BYTES).collect() };
+    let (mut offset, last) = (0u64, chunks.len() - 1);
+    let mut done: Option<SampleUploadResult> = None;
+    for (i, chunk) in chunks.iter().enumerate() {
+        let up = SampleUploadParams {
+            upload: token.clone(),
+            name: name.clone(),
+            offset,
+            data: base64_encode(chunk),
+            done: i == last,
+            hash: (i == last).then(|| hash.clone()),
+        };
+        let r = daemon.jam.call(json!({ "method": "sample.upload", "params": up })).await?;
+        offset += chunk.len() as u64;
+        if i == last {
+            done = serde_json::from_value(r).ok();
+        }
+    }
+    if done.as_ref().and_then(|d| d.hash.as_deref()) != Some(hash.as_str()) {
+        return Err(RpcError::failed("the authority did not keep the sample as sent (its hash differs)"));
+    }
+    (p.path, p.upload) = (None, Some(token));
+    let request = serde_json::to_value(Request::SamplerLoad(p)).unwrap();
+    daemon.jam.forward(request, client, origin, user, seat).await
 }
 
 fn hello(core: &Shared, conn: &mut Conn, token: Option<&str>, p: HelloParams) -> Result<Value, RpcError> {
