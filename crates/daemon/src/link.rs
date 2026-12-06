@@ -546,6 +546,11 @@ async fn fetch_blobs(core: Shared, ctl: mpsc::UnboundedSender<Ctl>, mut wanted: 
     let mut queue: Vec<Try> = Vec::new();
     let mut open = true;
     loop {
+        // (The link is gone and nothing is left to try: no branch below
+        // could run.)
+        if !open && queue.is_empty() {
+            return;
+        }
         let next = queue.iter().map(|t| t.at).min();
         tokio::select! {
             got = wanted.recv(), if open => match got {
@@ -559,9 +564,6 @@ async fn fetch_blobs(core: Shared, ctl: mpsc::UnboundedSender<Ctl>, mut wanted: 
                 None => open = false,
             },
             _ = tokio::time::sleep_until(next.unwrap_or_else(tokio::time::Instant::now)), if next.is_some() => {}
-        }
-        if !open && queue.is_empty() {
-            return;
         }
         let now = tokio::time::Instant::now();
         let Some(i) = queue.iter().position(|t| t.at <= now) else { continue };
