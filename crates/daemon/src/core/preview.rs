@@ -34,10 +34,13 @@ pub(crate) enum PreviewRoute {
     Refuse(String),
 }
 
-/// Keys a preview can hold: not the transport, the jam's settings, the
-/// tempo (they move the jam's clock), or what is launched (performance).
+/// Keys a preview can hold: of things that exist (parameters, clip and
+/// pattern contents, automation lanes, a clip's length and name). Not the
+/// tempo or the transport (they move the jam's clock), what is launched
+/// or selected (performance and navigation), nor anything added or
+/// removed.
 fn holdable_key(key: &str) -> bool {
-    replica::overlaid(key) && !key.starts_with("launched:")
+    replica::overlaid(key) && ["param:", "event:", "lane:", "clip:"].iter().any(|p| key.starts_with(p))
 }
 
 /// A client of the jam's other replicas (a bridge's client, or a move
@@ -195,6 +198,21 @@ impl Core {
             return Ok(PreviewApplyResult { changed: 0 });
         }
         let before = self.replica_doc();
+        // A clip's length or name for a clip that is gone would make it
+        // again: refused like any key whose owner is gone.
+        let gone: Vec<&str> = p
+            .sets
+            .iter()
+            .filter(|s| s.key.starts_with("clip:") && !s.value.is_null() && !before.contains_key(&s.key))
+            .map(|s| s.key.as_str())
+            .collect();
+        if !gone.is_empty() {
+            let (verb, what) = if gone.len() == 1 { ("applies", "it belongs") } else { ("apply", "they belong") };
+            return Err(RpcError::failed(format!(
+                "not sent: {} no longer {verb} (what {what} to was removed meanwhile); nothing changed",
+                gone.join(", ")
+            )));
+        }
         let sets: Vec<(String, Value)> = p.sets.into_iter().map(|s| (s.key, s.value)).collect();
         let skipped = self.apply_sets(&sets, origin)?;
         if !skipped.is_empty() {
@@ -263,10 +281,10 @@ impl Core {
         match m {
             ParamSet | PatternSet | PatternSetStep | PatternToggleStep | PatternClear | PatternSetNote | PatternSetNotes
             | StepSet | ClipSet | ClipAdd | ClipRemove | ClipUpdate | ClipLength | ClipClear | ClipQuantize | ClipRename
-            | ClipLaneSet | ClipLaneRemove | ClipSelect | ControllerPress | ControllerKnob => Some(true),
+            | ClipLaneSet | ClipLaneRemove | ControllerPress | ControllerKnob => Some(true),
             HistoryUndo | HistoryRedo | ReplicaJoin => None,
             m if m.read_only() => Some(false),
-            VoiceTrigger | VoiceNoteOn | VoiceNoteOff | PerfEvent | ClipLaunch | SongBack | TransportPlay | TransportStop
+            VoiceTrigger | VoiceNoteOn | VoiceNoteOff | PerfEvent | ClipLaunch | SongBack | ClipSelect | TransportPlay | TransportStop
             | TransportLocate | SeatFocus | SeatPage | SeatClaim | SeatLeave | MidiConnect | MidiDisconnect | MidiRename
             | MidiSetSeat | ControllerSetMode | ProjectSave | HistoryGroupBegin | HistoryGroupEnd | JamDelay => Some(false),
             _ => None,

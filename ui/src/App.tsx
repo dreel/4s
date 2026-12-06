@@ -7,7 +7,7 @@ import { Editor } from "./components/Editor";
 import { MidiPanel, ProjectPanel, RenderPanel } from "./components/Panels";
 import { SeatBadge, SeatChooser } from "./components/Seats";
 import { desktop } from "./desktop";
-import { app, client, launch, undo, useApp, useLive, useRecent } from "./store";
+import { act, app, client, launch, undo, useApp, useLive, useRecent } from "./store";
 
 const LIFECYCLE_LABELS: Record<string, string> = {
   connected: "using running daemon",
@@ -98,6 +98,7 @@ function Header() {
         </div>
       )}
       {assistantAvailable && <AssistantToggle />}
+      {connection === "open" && <PreviewToggle />}
       <RollbackNotice />
       {error && (
         <button className="ml-auto text-xs text-red-400 truncate max-w-[40%]" title="dismiss" onClick={() => app.set({ error: null })} data-testid="error">
@@ -105,6 +106,67 @@ function Header() {
         </button>
       )}
     </header>
+  );
+}
+
+/** Enter preview mode (RFC 0015); the banner below the header ends it. */
+function PreviewToggle() {
+  const active = useApp((s) => s.preview.active);
+  if (active) return null;
+  return (
+    <button
+      className="px-2 py-0.5 rounded border border-zinc-700 text-xs text-zinc-300 hover:border-amber-400"
+      title="preview: your edits apply here but are not sent until you send them"
+      onClick={() => void act(client.call("preview.begin", {}))}
+      data-testid="preview-toggle"
+    >
+      preview
+    </button>
+  );
+}
+
+/** While previewing: what is held, what conflicts, and send or cancel. */
+function PreviewBanner() {
+  const p = useApp((s) => s.preview);
+  if (!p.active) return null;
+  const btn = "px-2 py-0.5 rounded border text-xs";
+  const conflicts = p.conflicts.length;
+  return (
+    <div
+      className="flex items-center gap-3 px-4 py-1.5 bg-amber-500/15 border-b border-amber-500/60 text-xs text-amber-200"
+      data-testid="preview-banner"
+      data-held={p.held.length}
+      data-conflicts={conflicts}
+    >
+      <span className="font-bold tracking-wide text-amber-300">PREVIEW</span>
+      <span>your edits are not sent</span>
+      <span className="text-amber-300/80" data-testid="preview-counts">
+        {p.held.length} held{conflicts ? `, ${conflicts} conflicted` : ""}
+      </span>
+      {conflicts > 0 && (
+        <span className="text-orange-300 truncate max-w-[40%]" title={p.conflicts.map((c) => `${c.key}: ${c.by ?? "someone"} set ${JSON.stringify(c.value)}`).join("\n")}>
+          changed meanwhile by {[...new Set(p.conflicts.map((c) => c.by ?? "someone"))].join(", ")}
+        </span>
+      )}
+      <div className="ml-auto flex gap-2">
+        <button
+          className={`${btn} border-amber-400 text-amber-100 hover:bg-amber-500/20`}
+          title="send every held edit at once (one undo step)"
+          onClick={() => void act(client.call("preview.commit", {}))}
+          data-testid="preview-send"
+        >
+          send
+        </button>
+        <button
+          className={`${btn} border-zinc-600 text-zinc-300 hover:border-zinc-400`}
+          title="drop the held edits"
+          onClick={() => void act(client.call("preview.cancel", {}))}
+          data-testid="preview-cancel"
+        >
+          cancel
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -126,6 +188,7 @@ export function App() {
   return (
     <div className="flex flex-col h-full">
       <Header />
+      <PreviewBanner />
       <div className="flex flex-1 min-h-0">
         <div className="flex flex-col flex-1 min-w-0">
           {!ready ? (

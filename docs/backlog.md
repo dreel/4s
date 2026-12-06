@@ -179,6 +179,18 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   inserted: another blob arriving before the load's op lands can evict
   it if the cache is over its cap, and the bridge then fetches back what
   it just sent (protect blobs in flight until their op lands).
+- (2026-12-05, RFC 0015) preview mode, leftovers: (1) held and
+  conflicted marks are on parameter knobs only; steps, notes, lanes, and
+  faders show only in the banner's counts. (2) Undo inside preview
+  (taking back one held edit) is refused; cancel or set again. (3)
+  Structural edits (adds, removes) are refused in preview; holding them
+  would need ids allocated at send time. (4) Preview is per daemon: two
+  apps on one bridge preview together. (5) The authority in preview
+  shows held values to its own clients through state events, and a
+  `with_shared` write (a save, a snapshot for a joining bridge) sets the
+  shared values and the held ones back, which its clients see as two
+  quick changes. (6) A recording cannot start in preview, and preview
+  cannot start while recording.
 - (2026-12-05, #75 and #76 gate reviews, left for later) (1) A rollback
   settled inside `replica_apply` is journaled twice: in the
   `replica.rollback` entry and in the op entry's `changes` (take the op's

@@ -222,8 +222,36 @@ The app shows a banner across the top while preview is on ("Preview:
 your edits are not sent", with the number of held edits and conflicts)
 and **Send** and **Cancel** buttons. A control whose key is held shows a
 held mark, and one that is conflicted shows a conflict mark with a title
-naming who changed it and to what. A **Preview** toggle in the header
+naming who changed it and to what. As built, these marks are on
+parameter knobs only; see "As built". A **Preview** toggle in the header
 enters the mode. The assistant can call the same RPCs as any client.
+
+### As built
+
+`crates/daemon/src/core/preview.rs`, with hooks in `core.rs` (`handle`,
+`handle_as`, `journaled`, `history_step`, `project_save`, the journal
+segment base), `core/replica.rs` (the authority's ops, hashes, start and
+snapshots use `shared_doc`; a bridge's `held_keys` adds the preview's to
+its edits in flight, for its hash, its ops, and settling), `core/perf.rs`
+(a held move is not played to the others; another player's move of a
+held key leaves it alone), and `server.rs` (the route, and a bridge's
+send).
+
+- The route is decided once per request (`preview_route`): in the server
+  before a bridge's own routing, and in `Core::handle` for what reaches
+  the core directly (MIDI from this machine's devices). A held edit runs
+  here (`preview_edit`) with nothing journaled or sent. What it changed
+  is held by key. Changes to keys a preview does not hold, a launch from a
+  Block press, say, are put back and run as without preview.
+- In the app, held and conflicted marks are on parameter knobs
+  (`data-held`, `data-conflicted`). Steps, notes, and faders show only
+  in the banner's counts for now.
+- A send refused at the authority keeps the preview. While a bridge's
+  send is on its way, new edits are refused rather than held, because
+  they would be dropped when it ends.
+- Tests: `scripts/e2e-preview.sh` (35 checks, solo and in a jam) and
+  `ui/e2e/preview.spec.ts` (`ui/test-results/preview.png` shows the
+  banner with a conflicted knob).
 
 ## Impact on the principles
 

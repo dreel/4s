@@ -71,7 +71,11 @@ parameters; `sampler.load` reads an audio file on the engine host, or a
 region of one, into a pad, RFC 0011; `sample.upload` sends a file from a
 client in chunks (the last answer has the file's SHA-256; given a `hash`,
 bytes that do not have it are refused), and a load of it is journaled as
-the load of the stored file; `blob.get` reads a sample file by its
+the load of the stored file; `preview.begin` / `preview.status` /
+`preview.commit` / `preview.cancel` hold this daemon's clients' edits
+back from the jam and the journal until they are sent as one
+`preview.apply` (RFC 0015: one change and one undo step, all or nothing;
+a bridge's send is answered once its op is in); `blob.get` reads a sample file by its
 SHA-256, a chunk at a time (RFC 0014 phase 5: a jam's bridges fetch the
 samples its state names with it; on a bridge, `sampler.load` sends the
 file to the authority first); `sample.info` and `sample.peaks` describe a file and its waveform,
