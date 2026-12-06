@@ -271,7 +271,12 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 - (2026-12-05, #73 re-gate) e2e: the jam branches lack `0b4a7d0` (the
   long-song sampler test waits up to 20 s), so that test can time out on
   a loaded machine; it did once during the #73 gates while other e2e
-  ran.
+  ran, and on GitHub's runner for #73 at 125f531 (ui/e2e/app.spec.ts
+  "sampler: a song longer than a pad plays loads its first 60 s...":
+  pad-cut-3 still "3empty" after the 5 s expect while uploading a 150 s
+  WAV; passed on a re-run). To look into: how long the upload and decode
+  take against that timeout, and whether the sampler panel should show
+  a load in progress (it shows the pad empty until the load is done).
 - (2026-12-05, RFC 0014 phase 2) jam MIDI: on a bridge, MIDI input that
   edits (mapped knobs, a Block's pads) is refused (`Core::bridge_route`):
   it is resolved against the bridge's seats, which are not the
