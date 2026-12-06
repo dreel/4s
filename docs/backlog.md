@@ -256,6 +256,28 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   the gesture's op arrives. (8) `controller.press` and Block presses go
   up as `step.set` / `clip.launch` / `song.back`, so the authority's
   journal shows those, not the press.
+- (2026-12-06, #75 final review) jam optimistic edits: the route is
+  decided under one core lock and `replica_predict` runs under another,
+  so a `jam leave` in between predicts on what is now an authority (no
+  journal entry, an overlay entry never settled; decide and predict under
+  one lock, or check `can_predict()` again). A bridge's own ops journal
+  as "no change" (the values were shown already), so its journal does not
+  record what its players changed (record the predicted sets as the op
+  entry's changes). `clip.add` answers with the id the bridge allocated,
+  which the authority may allocate differently. Speed-dependent checks in
+  e2e-jam-optimistic.sh (three CLI runs within a round trip, `instrument
+  rm` within 80 ms, a 60 ms gap between two `Popen`s). `useRecent`
+  (`ui/src/store.ts`) resets its timer on every render (depend on `at`
+  and `ms` only).
+- (2026-12-06, part 2 review) jam MIDI and gestures: a `param.set` with
+  `gesture` on a bridge is always local and goes up as performance, so
+  before the first clock estimate, or after an outage longer than
+  `STAMP_RANGE`, the drag stays on the bridge and a resync reverts it
+  (send it as a plain, predicted `param.set` then). A double-click reset
+  of a fader (`controls.tsx`, `Console.tsx`) is sent as a gesture (give
+  `Fader` an `onReset`, as the knob has). MIDI learn on a bridge changes
+  the bridge's own seat config and sends nothing up (seats are the
+  authority's): refuse it there, or send it up.
 - (2026-12-06, part 1 re-gate review) jam optimistic edits: a
   `clip.launch` / `song.back` shown first switches the bridge's engine
   about half a round trip before the authority runs it, so near a launch

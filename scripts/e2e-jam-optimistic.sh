@@ -216,6 +216,17 @@ time.sleep(1.5)
 vals = {d: run(d, "get", path).split("=")[-1].strip() for d in "abc"}
 print("%s %s -> %s on bob; %s" % (path, was, mine, "same value everywhere" if len(set(vals.values())) == 1 and mine in vals.values() else vals))
 EOF
+check "a CC bob mapped to the tempo goes up as a param.set, not shown first" "120 at once; 161.1 everywhere after" py <<'EOF'
+run("b", "cc", "map", "pad", "21", "transport.tempo", "--no-pickup")
+time.sleep(0.5)
+run("b", "midi", "send", "pad", "B0", "15", "40")
+now = float(run("b", "get", "transport.tempo").split("=")[-1])
+time.sleep(1.0)
+vals = {round(float(run(d, "get", "transport.tempo").split("=")[-1]), 1) for d in "abc"}
+print("%g at once; %s" % (now, "%g everywhere after" % vals.pop() if len(vals) == 1 else vals))
+EOF
+s b cc unmap pad 21
+s b set transport.tempo 120
 # Something to hear, from both bridges at once.
 s b pattern set kick "x---x---x-x-x---" &
 s c pattern set sd "----x-------x---"

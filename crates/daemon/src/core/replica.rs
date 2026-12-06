@@ -811,6 +811,11 @@ impl Core {
         self.replica.role == Role::Bridge && self.replica.snapshots > 0 && self.replica.submitter.is_some()
     }
 
+    /// Whether input is being predicted (its edits are captured).
+    pub(super) fn replica_capturing(&self) -> bool {
+        self.replica.capture.is_some()
+    }
+
     /// While input is predicted: the request an edit it made amounts to.
     pub(super) fn replica_capture(&mut self, r: Request) {
         if let Some(c) = &mut self.replica.capture {
@@ -874,6 +879,9 @@ impl Core {
                 })],
                 Err(_) => Vec::new(),
             },
+            // (Only the edits it made. A knob moved as performance goes up
+            // as a `perf.event`: with no request, its changed keys are
+            // not held here.)
             Request::ControllerPress(_) | Request::ControllerKnob(_) | Request::MidiInput(_) => captured,
             r => vec![r],
         };
