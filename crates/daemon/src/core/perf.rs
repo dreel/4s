@@ -361,10 +361,12 @@ impl Core {
                 note,
                 p.data.velocity.unwrap_or(1.0),
             ),
-            PerfKind::NoteOff | PerfKind::Param => {
+            PerfKind::NoteOff => {
                 self.release_note(&holder, seats::input_key(0, note), Some(slot));
                 Ok(())
             }
+            // (Handled above.)
+            PerfKind::Param => Ok(()),
         };
         self.perf_end();
         r.map(|_| PerfEventResult { t })
@@ -791,7 +793,9 @@ impl Core {
         self.perf.applying = true;
         match d.by {
             Some((conn, user, seat)) if self.replica.role == Role::Authority => {
-                let client = format!("bridge:{conn}/perf");
+                // One client per player (seated, checked, and grouped as them);
+                // it goes with the bridge's (`bridged_clients`).
+                let client = format!("bridge:{conn}/perf:{user}");
                 let origin = format!("bridge:{conn}");
                 self.bridged_hello(&client, &origin, &user, seat);
                 let req = Request::ParamSet(ParamSetParams { path: d.path.clone(), value: d.value });
