@@ -8,9 +8,11 @@
 //! slowly (an audio clock a little slower than the system's), or at once
 //! after a gap of over 20 ms (a machine that slept). Reading it is
 //! lock-free. Before the first stamp it reads the time since the daemon
-//! started; the first stamp, and each jump, move it later at once, and
-//! `shift` adds those moves up, so a reading from before one can be put
-//! on the clock as it is now.
+//! started; the first stamp, and each jump, move it later at once, and a
+//! callback on time after a late one moves it earlier at once (a jump is
+//! taken from a callback that may itself run late). `shift` adds those
+//! moves up and `moves` counts them, so a reading from before one can be
+//! put on the clock as it is now.
 //!
 //! A bridge also estimates its offset to the authority's session clock
 //! (`ClockSync`, fed by `clock.ping` exchanges on the link): authority
@@ -18,7 +20,7 @@
 
 use std::collections::VecDeque;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 fn start() -> Instant {
@@ -37,6 +39,9 @@ const SLEW: f64 = 1e-4;
 /// machine stopped for a while: samples were lost), not lateness: the line
 /// moves to it.
 const JUMP: i64 = 20_000_000;
+/// A move earlier at once of more than this counts in `shift` (smaller
+/// ones, the line settling under jitter, are left to the drift estimate).
+const SETTLE: i64 = 100_000;
 
 pub struct SessionClock {
     sr: f64,
@@ -45,8 +50,11 @@ pub struct SessionClock {
     /// When the last stamp was taken.
     last: AtomicI64,
     stamped: AtomicBool,
-    /// Nanoseconds `base` moved at once, in all: the first stamp and jumps.
+    /// Nanoseconds `base` moved at once, in all: the first stamp, jumps,
+    /// and moves earlier of over `SETTLE`.
     shift: AtomicI64,
+    /// How many such moves.
+    moves: AtomicU64,
 }
 
 impl SessionClock {
@@ -58,6 +66,7 @@ impl SessionClock {
             last: AtomicI64::new(0),
             stamped: AtomicBool::new(false),
             shift: AtomicI64::new(0),
+            moves: AtomicU64::new(0),
         }
     }
 
@@ -69,14 +78,14 @@ impl SessionClock {
         let old = self.base.load(Ordering::Relaxed);
         if !self.stamped.load(Ordering::Relaxed) {
             self.base.store(measured, Ordering::Relaxed);
-            self.shift.fetch_add(measured - old, Ordering::Relaxed);
+            self.moved(measured - old);
             self.stamped.store(true, Ordering::Release);
         } else {
             let since = (now - self.last.load(Ordering::Relaxed)).max(0);
             let later = old + (since as f64 * SLEW) as i64;
-            if measured > later + JUMP {
+            if measured > later + JUMP || measured < old - SETTLE {
                 self.base.store(measured, Ordering::Relaxed);
-                self.shift.fetch_add(measured - old, Ordering::Relaxed);
+                self.moved(measured - old);
             } else {
                 self.base.store(measured.min(later), Ordering::Relaxed);
             }
@@ -84,16 +93,27 @@ impl SessionClock {
         self.last.store(now, Ordering::Relaxed);
     }
 
+    fn moved(&self, by: i64) {
+        self.shift.fetch_add(by, Ordering::Relaxed);
+        self.moves.fetch_add(1, Ordering::Release);
+    }
+
     /// Session time at `at`, in seconds.
     pub fn at(&self, at: Instant) -> f64 {
         (nanos(at) - self.base.load(Ordering::Relaxed)) as f64 / 1e9
     }
 
-    /// Seconds this clock has moved later at once, in all (its first
-    /// stamp, and each jump): a session time read before a move is that
-    /// much less now.
+    /// Seconds this clock has moved at once, in all (its first stamp,
+    /// each jump, each move back earlier): a session time read before a
+    /// move is that much less now.
     pub fn shift(&self) -> f64 {
         self.shift.load(Ordering::Relaxed) as f64 / 1e9
+    }
+
+    /// How many times it has moved at once: of two shifts, the one with
+    /// more moves is the newer.
+    pub fn moves(&self) -> u64 {
+        self.moves.load(Ordering::Acquire)
     }
 
     /// Session time now, in seconds.
@@ -138,7 +158,7 @@ impl Exchange {
 /// seconds, a line through them (audio clocks drift apart by tens of ppm,
 /// a millisecond in under a minute).
 ///
-/// Either clock can move later at once (`SessionClock::shift`: its first
+/// Either clock can move at once (`SessionClock::shift`: its first
 /// stamp, or a stall): each exchange keeps both clocks' shifts as they
 /// were, and is put on the clocks as they are now before it is used. A
 /// bridge's first exchanges, made before its engine first ran, are then
@@ -146,15 +166,19 @@ impl Exchange {
 #[derive(Default)]
 pub struct ClockSync {
     samples: VecDeque<(Exchange, Shifts)>,
-    /// The authority's shift in its latest answer.
+    /// The authority's newest shift (from an answer or an event), and
+    /// its count of moves.
     remote: f64,
+    remote_moves: u64,
 }
 
-/// Both clocks' `shift` when an exchange was made.
+/// Both clocks' `shift` when an exchange was made, and the authority's
+/// count of moves then.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Shifts {
     pub local: f64,
     pub remote: f64,
+    pub moves: u64,
 }
 
 /// Exchanges kept: the last minute's.
@@ -167,9 +191,9 @@ impl ClockSync {
         if x.rtt() < 0.0 {
             return;
         }
-        // Shifts only grow: an answer made before a move can arrive after
-        // the event that told of it.
-        self.remote = self.remote.max(shifts.remote);
+        // An answer made before a move can arrive after the event that
+        // told of it: the shift with more moves is the newer.
+        self.set_remote(shifts.remote, shifts.moves);
         self.samples.push_back((x, shifts));
         while self.samples.front().is_some_and(|(s, at)| x.received - (s.received - (shifts.local - at.local)) > KEEP_SECS) {
             self.samples.pop_front();
@@ -179,11 +203,16 @@ impl ClockSync {
     pub fn clear(&mut self) {
         self.samples.clear();
         self.remote = 0.0;
+        self.remote_moves = 0;
     }
 
-    /// The authority's shift now (it told us between exchanges).
-    pub fn set_remote(&mut self, shift: f64) {
-        self.remote = self.remote.max(shift);
+    /// The authority's shift after `moves` moves (it told us between
+    /// exchanges); an older one is ignored.
+    pub fn set_remote(&mut self, shift: f64, moves: u64) {
+        if moves >= self.remote_moves {
+            self.remote = shift;
+            self.remote_moves = moves;
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -265,20 +294,50 @@ mod tests {
         let mut sync = ClockSync::default();
         let mut local = 0.0;
         let mut remote_shift = 0.0;
+        let mut moves = 0;
         for i in 0..20 {
             if i == 3 {
                 local = 0.25;
             }
             if i == 12 {
                 remote_shift = 0.08;
+                moves = 1;
             }
             let t = i as f64; // the bridge's final timeline
             let rtt = if i < 3 { 0.001 } else { 0.004 }; // the first ones best
             let read = |t: f64| t + 0.25 - local; // the bridge's clock then
             let remote = t + rtt / 2.0 + 3.0 + 0.08 - remote_shift;
-            sync.add(Exchange { sent: read(t), remote, received: read(t + rtt) }, Shifts { local, remote: remote_shift });
+            sync.add(Exchange { sent: read(t), remote, received: read(t + rtt) }, Shifts { local, remote: remote_shift, moves });
         }
         let (offset, _) = sync.estimate(20.0, local).unwrap();
         assert!((offset - 3.0).abs() < 0.001, "offset {offset:.4}, not 3.0");
+        // An answer from before the move, arriving now, changes nothing.
+        sync.set_remote(0.0, 0);
+        let (offset, _) = sync.estimate(20.0, local).unwrap();
+        assert!((offset - 3.0).abs() < 0.001, "offset {offset:.4} after a stale shift");
+    }
+
+    /// A stall's jump is taken from a late callback; the next one on time
+    /// moves the clock back earlier at once, and that counts in `shift`
+    /// too, so a time read before the stall, less the shift since, is
+    /// still the same instant.
+    #[test]
+    fn a_move_back_after_a_late_jump_counts_in_the_shift() {
+        let clock = SessionClock::new(48_000);
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let block = |n: u64| n * 480; // 10 ms blocks
+        clock.stamp(0, at(0));
+        clock.stamp(block(1), at(10));
+        let (before, shift) = (clock.at(at(10)), clock.shift());
+        // A 300 ms stall: the samples meanwhile were lost; the first
+        // callback after it runs 7 ms late, the next on time.
+        clock.stamp(block(2), at(10 + 300 + 7));
+        clock.stamp(block(3), at(10 + 300 + 10));
+        let now = clock.at(at(10)); // the same instant, on the clock now
+        let moved = clock.shift() - shift;
+        assert!((now - (before - moved)).abs() < 1e-6, "{now} vs {before} - {moved}");
+        assert!((moved - 0.290).abs() < 0.0005, "moved {moved}, not 290 ms (300 ms stall less a 10 ms block)");
+        assert_eq!(clock.moves(), 3);
     }
 }

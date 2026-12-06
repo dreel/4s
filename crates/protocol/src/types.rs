@@ -1135,11 +1135,11 @@ pub enum Event {
     /// A live performance event, for the jam's replicas (`replica.follow`
     /// subscribes): play it at `t + D`.
     PerfEvent { event: PerfEvent },
-    /// The authority's session clock moved later at once (a stall, a
-    /// machine that slept): its `shift` in all, so its bridges put their
-    /// clock exchanges on its clock as it is now without waiting for the
-    /// next one.
-    ClockShift { shift: f64 },
+    /// The authority's session clock moved at once (a stall, a machine
+    /// that slept): its `shift` in all and its count of `moves`, so its
+    /// bridges put their clock exchanges on its clock as it is now without
+    /// waiting for the next one.
+    ClockShift { shift: f64, moves: u64 },
     /// This subscriber fell behind and missed events; refetch `state.get`.
     Lagged { missed: u32 },
     /// A bridge's own edit came back from the authority with other values
