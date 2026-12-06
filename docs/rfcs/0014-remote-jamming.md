@@ -942,6 +942,9 @@ room for each.
   or NAT hole punching in 4S for now.
 - **Claims and locks**: gesture leases on a key while someone drags it, and
   seats claiming tracks so others' conflicting edits are rejected.
+- **Preview mode** (holding your edits from the others until you send
+  them) builds on phase 4's overlay: see
+  [RFC 0015](0015-preview-mode.md).
 
 ## Open questions
 
