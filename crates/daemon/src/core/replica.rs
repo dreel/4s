@@ -554,15 +554,15 @@ impl Core {
     pub fn bridge_route(&self, req: &Request, client: &str) -> Route {
         use Method::*;
         match req {
-            // Resolved against the seats here, shown at once, and sent on as
-            // the edits it made.
             // Seats are the authority's: a CC learned here would map it here only.
             Request::MidiInput(p) if self.input_learns(p, client) => {
                 return Route::Refuse(
-                    "this daemon is a bridge: MIDI learn does not reach the authority yet; map the CC with                      `4s cc map`"
+                    "this daemon is a bridge: MIDI learn does not reach the authority yet; map the CC with `4s cc map`"
                         .into(),
                 );
             }
+            // Resolved against the seats here, shown at once, and sent on as
+            // the edits it made.
             Request::MidiInput(p) => {
                 return match self.input_effect(p, client) {
                     InputEffect::Edits if self.can_predict() => Route::Predict,

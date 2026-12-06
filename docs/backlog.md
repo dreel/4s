@@ -275,7 +275,18 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   An edit shown first on a bridge whose authority restarted can be
   settled against the answer's seq from the new journal and flash a
   rollback before its op arrives (seen in the link-down check: it ends
-  right).
+  right). A gesture accepted while the link still counts as up (before
+  the session ends with an error) can be queued as performance and lost
+  when the connection drops; the bridge then shows the moved value until
+  a hash mismatch resyncs it (send its last value as a predicted
+  `param.set` when the session ends with moves in flight). The link-down
+  check kills the authority and waits up to 30 s for it to come back:
+  slow on a loaded runner.
+- (2026-12-06, #75 CI) jam optimistic edits: an edit that changes
+  nothing here (a step set to what it already is) holds no key, so an op
+  from someone else for that key that the authority orders before it
+  shows here until the edit's own op comes back (a flicker; it ends
+  right). Hold the keys the request names even when unchanged.
 - (2026-12-06, part 1 re-gate review) jam optimistic edits: a
   `clip.launch` / `song.back` shown first switches the bridge's engine
   about half a round trip before the authority runs it, so near a launch

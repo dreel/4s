@@ -141,20 +141,38 @@ s b set transport.tempo 120
 # ---- two bridges set one step ----------------------------------------------
 # cat sets it first; bob 60 ms later. The authority orders cat's, then
 # bob's, so bob's wins everywhere. On bob's bridge cat's op arrives while
-# his own edit is in flight: he keeps seeing his own (no flicker).
+# his own edit is in flight (the check makes sure they overlapped): he
+# keeps seeing his own (no flicker).
 check "cat and bob set one step: the authority orders cat's, then bob's" "cat accent, then bob off" py <<'EOF'
+# Bob's edit has to be shown on his bridge before cat's op reaches it: he
+# sets the step after cat, within one link delay each way of her. Bob's
+# edit reaches the authority at least 80 ms after he made it and cat's op
+# reaches bob 80 ms after the authority has it, so they overlapped when
+# the authority has bob's within 160 ms of cat's (140, for margin). The
+# CLI's start-up varies on a loaded machine: a pair that did not overlap
+# is tried again on the next step.
 envs = {d: dict(os.environ, FOURS_DATA_DIR=f"{tmp}/{d}", FOURS_USER=who[d]) for d in "bc"}
-pc = subprocess.Popen([bin, "pattern", "step", "kick", "9", "accent"], env=envs["c"], stdout=subprocess.DEVNULL)
-time.sleep(0.06)
-pb = subprocess.Popen([bin, "pattern", "step", "kick", "9", "off"], env=envs["b"], stdout=subprocess.DEVNULL)
-pc.wait(); pb.wait()
-time.sleep(0.8)
-lines = [l for l in run("a", "journal").splitlines() if "pattern.set_step" in l and '"step":8' in l]
-order = ["%s %s" % (l.split()[2], "accent" if '"level":2' in l else "off") for l in lines[-2:]]
-print(", then ".join(order))
+for step in range(9, 15):
+    # On first everywhere, so bob's "off" changes it (an edit that changes
+    # nothing holds no key).
+    run("a", "pattern", "step", "kick", str(step), "on")
+    time.sleep(0.5)
+    pc = subprocess.Popen([bin, "pattern", "step", "kick", str(step), "accent"], env=envs["c"], stdout=subprocess.DEVNULL)
+    time.sleep(0.06)
+    pb = subprocess.Popen([bin, "pattern", "step", "kick", str(step), "off"], env=envs["b"], stdout=subprocess.DEVNULL)
+    pc.wait(); pb.wait()
+    time.sleep(0.8)
+    es = [e for e in js("a", "journal", "--limit", "1000")["entries"] if e["method"] == "pattern.set_step" and e["params"].get("step") == step - 1]
+    order = ["%s %s" % (e["user"], "accent" if e["params"].get("level") == 2 else "off") for e in es[-2:]]
+    gap = es[-1]["time"] - es[-2]["time"] if len(es) >= 2 else 9
+    if order == ["cat accent", "bob off"] and gap < 0.14:
+        break
+open(f"{tmp}/conflict-step", "w").write(str(step - 1))
+print(", then ".join(order) + " (%.0f ms apart, step %d)" % (gap * 1000, step))
 EOF
 check "it ends off everywhere" "off off off" py <<'EOF'
-print(" ".join("off" if kick(d)[8] == "-" else "on" for d in "abc"))
+i = int(open(f"{tmp}/conflict-step").read())
+print(" ".join("off" if kick(d)[i] == "-" else "on" for d in "abc"))
 EOF
 check "bob never showed cat's value: her op changed nothing on his bridge" "cat's op on bob's bridge: no change" py <<'EOF'
 lines = [l for l in run("b", "journal").splitlines() if " cat " in l and "pattern.set_step" in l]

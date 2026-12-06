@@ -1086,6 +1086,8 @@ impl Core {
             }
             let value = self.params[id].info.clamp(value);
             self.replica_capture(Request::ParamSet(ParamSetParams { path: path.to_string(), value, gesture: None }));
+            // The answer is the value still shown (on purpose: the tempo
+            // changes here when the authority's op arrives).
             return Ok(ParamValue { path: path.to_string(), value: self.params[id].value, moving: None });
         }
         let before = self.param_id(path).ok().map(|id| self.params[id].value);
