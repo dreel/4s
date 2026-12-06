@@ -148,11 +148,16 @@ sleep 2 # into the bar after the restart
 s c daemon stop --force
 start c --join "$URL" --sim-network 30,1,0
 check "a bridge that joins while playing jumps onto the beat" "all ok" in_phase c
-check "on one of the authority's bar lines" "after the start" py '
+# The jump is to the authority's bar line exactly, mapped to this engine
+# through the clock estimate the bridge has when it joins (a few exchanges
+# over a jittery link): within 2 ms. The PLL then holds the beat within
+# 1 ms (the check above).
+check "on one of the authority's bar lines (within 2 ms)" "ok, bar line" py '
 wait(lambda: clock("c")["started"] is not None and clock("c")["relocations"] > 0, 15)
 bar = 4 * 60 / 133
 k = (wall("c") - wall("a")) / bar
-print(f"bar line {round(k)} after the start (off by {abs(k - round(k)) * bar * 1000:.3f} ms)" if k > 0.5 and abs(k - round(k)) * bar < 0.001 else f"not on a bar line: {k:.4f} bars")
+off = abs(k - round(k)) * bar * 1000
+print(("ok" if k > 0.5 and off < 2 else "OFF") + f", bar line {round(k)} after the start, off by {off:.3f} ms ({k:.4f} bars)")
 ' a c
 # Where each daemon's song is: the time (on the authority's clock) its
 # song was at tick 0, from its engine's last step report (exact: no CLI
