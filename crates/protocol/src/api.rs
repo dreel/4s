@@ -232,6 +232,16 @@ pub struct ClockInfo {
     /// while it is stopped.
     pub started: Option<f64>,
     pub started_authority: Option<f64>,
+    /// Where the song is, as the time it was (or would have been) at tick
+    /// 0 at the tempo now, on the authority's clock: from the engine's
+    /// last step report, exact (none while stopped). Equal on every
+    /// replica playing in step.
+    #[serde(default)]
+    pub song_zero: Option<f64>,
+    /// Timed transport changes (a restart, a locate, a stop) that reached
+    /// this bridge after their time: it jumped onto the beat instead.
+    #[serde(default)]
+    pub late_changes: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]

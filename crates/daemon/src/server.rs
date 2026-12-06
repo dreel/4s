@@ -234,7 +234,7 @@ async fn handle_text(
         Request::ReplicaJoin(p) => {
             daemon.jam.join(core, p.url, p.token, p.force.unwrap_or(false)).map(|i| serde_json::to_value(i).unwrap())
         }
-        Request::ReplicaLeave(_) => daemon.jam.leave(core).map(|i| serde_json::to_value(i).unwrap()),
+        Request::ReplicaLeave(_) => daemon.jam.leave(core).await.map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaResync(_) => daemon.jam.resync(core).map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaFollow(p) => follow(core, daemon, conn, tx, p),
         Request::ReplicaSubmit(p) => {
