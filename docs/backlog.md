@@ -256,6 +256,11 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   edit answered while the authority holds its op back for a knob gesture
   settles at the answer's (older) seq and can show the old value until
   the gesture's op arrives.
+- (2026-12-06, #75 CI) jam optimistic edits: an edit that changes
+  nothing here (a step set to what it already is) holds no key, so an op
+  from someone else for that key that the authority orders before it
+  shows here until the edit's own op comes back (a flicker; it ends
+  right). Hold the keys the request names even when unchanged.
 - (2026-12-06, part 1 re-gate review) jam optimistic edits: a
   `clip.launch` / `song.back` shown first switches the bridge's engine
   about half a round trip before the authority runs it, so near a launch
