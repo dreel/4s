@@ -178,18 +178,16 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   `perf:<user>/<device>` with no bridge in them: one user playing the
   same device name from two bridges (the CLI's default `cli`) shares
   one holder, and losing either bridge ends both's notes.
-- (2026-12-05, RFC 0014 phase 3) jam knob moves: the app's knob drags
-  are `param.set` edits (confirmed, one op each), not gestures; a
-  `gesture` flag or a `perf.event` param from the knob component would
-  make them performance. A bridge still refuses MIDI that edits, so its
-  CCs and controller knobs are not gestures yet (only `4s perf --param`
-  is). A bridge player's move is recorded into the authority's take when
-  it is applied there (at `t + D`), not at its stamp. A gesture's op goes
-  when any knob is still: it carries the other knobs' current values and
-  other users' held-back edits too, labelled `param.set` by the last
-  gesture's user (the bridges keep knobs out while values are due for
-  them). The authority's CC and controller-knob gesture path (through
-  `4s midi input`) has no e2e check.
+- (2026-12-05, RFC 0014 phase 3) jam knob moves: a bridge player's move
+  is recorded into the authority's take when it is applied there (at
+  `t + D`), not at its stamp. A gesture's op goes when any knob is still:
+  it carries the other knobs' current values and other users' held-back
+  edits too, labelled `param.set` by the last gesture's user (the bridges
+  keep knobs out while values are due for them). The authority's CC and
+  controller-knob gesture path (through `4s midi input`) has no e2e
+  check. A `param.set` with `gesture` on a bridge runs there (as
+  `perf.event` does) and is journaled and kept in the bridge's own undo
+  history, which nobody uses there (history is the authority's).
 - (2026-12-05, PR C review) jam knob moves, consistency: (1) a bridge
   keeps its own player's knob out of ops for `2 D` + 0.75 s after a move,
   which usually covers the gesture's own op too, so when two players turn
@@ -282,7 +280,33 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   several requests puts all its predicted keys on the last one. (7) An
   edit answered while the authority holds its op back for a knob gesture
   settles at the answer's (older) seq and can show the old value until
-  the gesture's op arrives.
+  the gesture's op arrives. (8) `controller.press` and Block presses go
+  up as `step.set` / `clip.launch` / `song.back`, so the authority's
+  journal shows those, not the press.
+- (2026-12-06, #75 final review) jam optimistic edits: the route is
+  decided under one core lock and `replica_predict` runs under another,
+  so a `jam leave` in between predicts on what is now an authority (no
+  journal entry, an overlay entry never settled; decide and predict under
+  one lock, or check `can_predict()` again). A bridge's own ops journal
+  as "no change" (the values were shown already), so its journal does not
+  record what its players changed (record the predicted sets as the op
+  entry's changes). `clip.add` answers with the id the bridge allocated,
+  which the authority may allocate differently. `useRecent`
+  (`ui/src/store.ts`) resets its timer on every render (depend on `at`
+  and `ms` only).
+- (2026-12-06, part 2 review) jam MIDI: `controller.knob` on a bridge
+  (`page_knob` with no key, captured as a predicted `param.set`) has no
+  e2e check; e2e-jam-optimistic.sh covers the Block-knob MIDI path only.
+  An edit shown first on a bridge whose authority restarted can be
+  settled against the answer's seq from the new journal and flash a
+  rollback before its op arrives (seen in the link-down check: it ends
+  right). A gesture accepted while the link still counts as up (before
+  the session ends with an error) can be queued as performance and lost
+  when the connection drops; the bridge then shows the moved value until
+  a hash mismatch resyncs it (send its last value as a predicted
+  `param.set` when the session ends with moves in flight). The link-down
+  check kills the authority and waits up to 30 s for it to come back:
+  slow on a loaded runner.
 - (2026-12-06, #75/#76 CI) jam e2e timing: the jam scripts as they are
   on #71-#74's own branches still read inside timing windows (fixed from
   #75 up: `4s jam hold`, polling, wider playout delays); a CI run of one
@@ -326,10 +350,6 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   WAV; passed on a re-run). To look into: how long the upload and decode
   take against that timeout, and whether the sampler panel should show
   a load in progress (it shows the pad empty until the load is done).
-- (2026-12-05, RFC 0014 phase 2) jam MIDI: on a bridge, MIDI input that
-  edits (mapped knobs, a Block's pads) is refused (`Core::bridge_route`):
-  it is resolved against the bridge's seats, which are not the
-  authority's. Phase 4's local seat resolution forwards it.
 - (2026-12-05, RFC 0014 phase 2) jam seats: a bridge's clients sit on the
   authority (`seat.list` is forwarded), but `state.get` on a bridge shows
   the bridge's own seats, and seat focus and knob pages are not

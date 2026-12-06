@@ -482,6 +482,12 @@ pub struct ParamSetParams {
     pub path: String,
     /// Clamped to the parameter's range.
     pub value: f64,
+    /// A move of a knob or fader someone is turning (the app's drags): in a
+    /// jam it travels as performance (`perf.event` kind `param`): the
+    /// others take each value at `t + D`, and the authority sends one op
+    /// when the gesture ends. Without it, one confirmed edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gesture: Option<bool>,
 }
 
 // ---- instruments, channels, routing ----------------------------------------
@@ -2083,7 +2089,7 @@ mod tests {
 
     #[test]
     fn request_wire_format() {
-        let r = Request::ParamSet(ParamSetParams { path: "mixer.1.volume".into(), value: 0.35 });
+        let r = Request::ParamSet(ParamSetParams { path: "mixer.1.volume".into(), value: 0.35, gesture: None });
         let j = serde_json::to_value(&r).unwrap();
         assert_eq!(j["method"], "param.set");
         assert_eq!(j["params"]["value"], 0.35);

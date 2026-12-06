@@ -135,8 +135,9 @@ scripts/check.sh                             # all tests: Rust, codegen, CLI e2e
   `scripts/e2e-jam-perf.sh` checks playout, held notes, and takes.
   `4s perf 0.3 --param synth.cutoff` moves a knob as a player does (as a
   CC or a controller's knob does): elsewhere at `t + D`, and as one op
-  once it is still; `scripts/e2e-jam-knobs.sh` checks it. On a bridge,
-  set-like edits show at once and go up as absolute sets;
+  once it is still; `scripts/e2e-jam-knobs.sh` checks it (`4s set
+  --gesture`, as the app's drags do, is the same). On a bridge, set-like
+  edits and its Block's presses show at once and go up as absolute sets;
   `4s jam` counts those shown first and rolled back, and a rollback is a
   `replica.rollback` journal entry; `scripts/e2e-jam-optimistic.sh`
   checks it.

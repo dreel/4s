@@ -20,10 +20,11 @@ export type Harness = {
   close: () => Promise<void>;
 };
 
-async function startDaemon(): Promise<{ url: string; proc: ChildProcess }> {
+/** A headless 4sd in a fresh data dir; `args`: more options (e.g. `--join`). */
+export async function startDaemon(args: string[] = []): Promise<{ url: string; proc: ChildProcess }> {
   const bin = process.env.FOURSD_BIN ?? path.join(ROOT, "target", "debug", "4sd");
   const dataDir = mkdtempSync(path.join(tmpdir(), "4s-e2e-"));
-  const proc = spawn(bin, ["--no-audio", "--no-midi", "--listen", "127.0.0.1:0", "--data-dir", dataDir], {
+  const proc = spawn(bin, ["--no-audio", "--no-midi", "--listen", "127.0.0.1:0", "--data-dir", dataDir, ...args], {
     stdio: ["ignore", "pipe", "inherit"],
   });
   const url = await new Promise<string>((resolve, reject) => {
@@ -40,7 +41,7 @@ async function startDaemon(): Promise<{ url: string; proc: ChildProcess }> {
 }
 
 /** One-shot RPC over Node's built-in WebSocket. */
-function makeRpc(url: string) {
+export function makeRpc(url: string) {
   return async <M extends MethodName>(method: M, params: Methods[M]["params"]): Promise<Methods[M]["result"]> => {
     const ws = new WebSocket(url);
     await new Promise((res, rej) => {
@@ -64,9 +65,10 @@ function makeRpc(url: string) {
   };
 }
 
-/** `env`: extra environment for the app (e.g. the assistant's fake API). */
-export async function startHarness(opts: { env?: Record<string, string> } = {}): Promise<Harness> {
-  const { url, proc } = await startDaemon();
+/** `env`: extra environment for the app (e.g. the assistant's fake API);
+ * `daemonArgs`: more options for the app's daemon. */
+export async function startHarness(opts: { env?: Record<string, string>; daemonArgs?: string[] } = {}): Promise<Harness> {
+  const { url, proc } = await startDaemon(opts.daemonArgs);
   const app = await electron.launch({
     args: [path.join(ROOT, "ui", "electron", "main.cjs")],
     env: { ...process.env, FOURS_URL: url, FOURS_UI_BACKGROUND: "1", ...opts.env } as Record<string, string>,

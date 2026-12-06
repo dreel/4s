@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Jamming, phase 4 (RFC 0014): optimistic edits on bridges. An authority
 # and two bridges, each on a simulated 80 ms link (160 ms round trip),
-# driven only through the CLI. A bridge's own set-like edits show and
-# sound at once and converge; a toggle goes up as
+# driven only through the CLI. A bridge's own set-like edits (and its
+# Block presses) show and sound at once and converge; a toggle goes up as
 # a set; a structural edit waits for the authority; a refused edit rolls
 # back; two bridges setting one step end in the authority's order.
 #
@@ -226,6 +226,56 @@ print(e["params"]["error"], [k["key"] for k in e["params"]["keys"]])
 EOF
 check "and the jam agrees" "agree at seq" agree a b c
 
+# ---- a Block on a bridge -----------------------------------------------------
+check "bob presses a Block pad: the step and its LED are there at once" "step on, LED 1, 1 in flight" py <<'EOF'
+run("b", "pattern", "clear")
+until(lambda: js("b", "jam")["overlay"] == 0 and all(set(kick(d)) == {"-"} for d in "ab"))
+hold("b")
+run("b", "midi", "send", "pad", "90", "10", "7F", "--profile", "block")
+steps = kick("b")
+leds = js("b", "controller")["leds"]
+flight = js("b", "jam")["overlay"]
+hold("b", False)
+print("step %s, LED %d, %d in flight" % ("off" if steps[2] == "-" else "on", leds[0][2], flight))
+EOF
+check "it reaches the authority as the step bob set" '"note":36,"on":true,"resolution":24,"step":2' py <<'EOF'
+until(lambda: kick("a")[2] != "-")
+print([l for l in run("a", "journal").splitlines() if " bob " in l][-1])
+EOF
+check "pressing it again clears it, the same way" "off off off" py <<'EOF'
+run("b", "midi", "send", "pad", "90", "10", "7F", "--profile", "block")
+until(lambda: js("b", "jam")["overlay"] == 0 and all(kick(d)[2] == "-" for d in "abc"))
+print(" ".join("off" if kick(d)[2] == "-" else "on" for d in "abc"))
+EOF
+check "bob turns a Block knob: everyone gets the value" "same value everywhere" py <<'EOF'
+page = js("b", "controller")["knob_params"]
+path = page[0]
+was = run("b", "get", path).split("=")[-1].strip()
+# From where the knob is (it picks the value up), then on.
+for v in ("19", "24", "30"):
+    run("b", "midi", "send", "pad", "B0", "01", v, "--profile", "block")
+mine = run("b", "get", path).split("=")[-1].strip()
+assert mine != was, (was, mine)
+vals = lambda: {d: run(d, "get", path).split("=")[-1].strip() for d in "abc"}
+until(lambda: set(vals().values()) == {mine})
+vals = vals()
+print("%s %s -> %s on bob; %s" % (path, was, mine, "same value everywhere" if len(set(vals.values())) == 1 and mine in vals.values() else vals))
+EOF
+check "a CC bob mapped to the tempo goes up as a param.set, not shown first" "120 at once; 161.1 everywhere after" py <<'EOF'
+run("b", "cc", "map", "pad", "21", "transport.tempo", "--no-pickup")
+until(lambda: js("b", "jam")["overlay"] == 0 and js("b", "jam")["pending"] == 0)
+# Held: the tempo cannot come back before bob reads it.
+hold("b")
+run("b", "midi", "send", "pad", "B0", "15", "40")
+now = float(run("b", "get", "transport.tempo").split("=")[-1])
+hold("b", False)
+tempo = lambda: {round(float(run(d, "get", "transport.tempo").split("=")[-1]), 1) for d in "abc"}
+until(lambda: tempo() == {161.1})
+vals = tempo()
+print("%g at once; %s" % (now, "%g everywhere after" % vals.pop() if len(vals) == 1 else vals))
+EOF
+s b cc unmap pad 21
+s b set transport.tempo 120
 # Something to hear, from both bridges at once.
 s b pattern set kick "x---x---x-x-x---" &
 s c pattern set sd "----x-------x---"
@@ -233,4 +283,29 @@ wait
 check "everyone agrees at the end" "agree at seq" agree a b c
 check "and renders the same audio" "identical" renders_match a b c
 check "bob's bridge counts what it showed first" "rolled back 1" on b jam
+
+# ---- the link down ------------------------------------------------------------
+# A knob bob drags while his bridge's link is down cannot go up as
+# performance (its events would be lost): it is an edit shown first, sent
+# when the link is back, so it survives the resync. The authority stops
+# and comes back on its port.
+PORT=$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['url'].rsplit(':', 1)[1])")
+kill -9 "$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['pid'])")"
+check "with the link down, bob's drag is shown first and waits" "0.33 with 1 in flight (link down)" py <<'EOF'
+deadline = time.time() + 10
+while js("b", "jam").get("connected", True) and time.time() < deadline:
+    time.sleep(0.1)
+run("b", "set", "drums.kick.level", "0.33", "--gesture")
+st = js("b", "jam")
+print("%s with %d in flight (link %s)" % (run("b", "get", "drums.kick.level").split("=")[-1].strip(), st["overlay"], "up" if st["connected"] else "down"))
+EOF
+on a daemon start --no-audio --no-midi --listen "127.0.0.1:$PORT" >/dev/null
+check "and it reaches the authority when the link is back" "drums.kick.level 0.33 on a, 0.33 on b" py <<'EOF'
+level = lambda d: run(d, "get", "drums.kick.level").split("=")[-1].strip()
+deadline = time.time() + 30
+while time.time() < deadline and not (js("b", "jam").get("connected") and level("a") == level("b") == "0.33"):
+    time.sleep(0.2)
+print("drums.kick.level %s on a, %s on b" % (level("a"), level("b")))
+EOF
+check "and the jam agrees" "agree at seq" agree a b c
 echo "all $pass checks passed"

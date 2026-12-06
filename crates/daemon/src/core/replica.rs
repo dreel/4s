@@ -10,7 +10,7 @@
 //! ops: correct, but as slow as the round trip (structural ones still are).
 //!
 //! Phase 4: an edit a bridge can predict (`Route::Predict`: set-like
-//! ops) runs here first, against
+//! ops, and its own MIDI and controller input) runs here first, against
 //! the state it shows, and goes up as the absolute request it amounts to
 //! (a toggle as a set). Its keys stay in the bridge's overlay until the
 //! authority's op for it arrives (or its answer, if it made no op); the
@@ -68,6 +68,8 @@ pub(crate) struct Replica {
     /// oldest first.
     overlay: VecDeque<Predicted>,
     submitter: Option<crate::link::Submitter>,
+    /// While input is predicted: the absolute requests it amounts to.
+    capture: Option<Vec<Request>>,
     ids: u64,
     id_prefix: String,
     predicted: u64,
@@ -108,6 +110,7 @@ impl Replica {
             by: HashMap::new(),
             overlay: VecDeque::new(),
             submitter: None,
+            capture: None,
             ids: 0,
             id_prefix: String::new(),
             predicted: 0,
@@ -142,8 +145,8 @@ pub enum Route {
 }
 
 /// Edits whose result is a function of the state shown and the request:
-/// a bridge shows them before the authority orders them. Toggles go up as
-/// the sets they amount to.
+/// a bridge shows them before the authority orders them. Toggles and
+/// controller presses go up as the sets they amount to.
 fn predictable(m: Method) -> bool {
     use Method::*;
     matches!(
@@ -163,6 +166,8 @@ fn predictable(m: Method) -> bool {
             | ClipLaneRemove
             | ClipLaunch
             | SongBack
+            | ControllerPress
+            | ControllerKnob
     )
 }
 
@@ -529,6 +534,7 @@ impl Core {
     pub fn replica_become_authority(&mut self) {
         self.clock_reset();
         self.set_perf_up(None);
+        self.set_link_up(false);
         self.perf_reset();
         let r = &mut self.replica;
         r.role = Role::Authority;
@@ -550,15 +556,31 @@ impl Core {
     pub fn bridge_route(&self, req: &Request, client: &str) -> Route {
         use Method::*;
         match req {
+            // Seats are the authority's: a CC learned here would map it here only.
+            Request::MidiInput(p) if self.input_learns(p, client) => {
+                return Route::Refuse(
+                    "this daemon is a bridge: MIDI learn does not reach the authority yet; map the CC with `4s cc map`"
+                        .into(),
+                );
+            }
+            // Resolved against the seats here, shown at once, and sent on as
+            // the edits it made.
             Request::MidiInput(p) => {
                 return match self.input_effect(p, client) {
+                    InputEffect::Edits if self.can_predict() => Route::Predict,
                     InputEffect::Edits => Route::Refuse(
-                        "this daemon is a bridge: MIDI that edits (mapped knobs, a Block's pads) does not reach \
-                         the authority yet; use the CLI or the app"
+                        "this daemon is a bridge that has not caught up with its authority yet: MIDI that edits \
+                         waits until it has"
                             .into(),
                     ),
                     _ => Route::Local,
                 };
+            }
+            // A knob being turned plays here and goes up as performance
+            // (with the link down, or before a clock estimate, it is a
+            // plain edit shown first: `replica_predict` drops the flag).
+            Request::ParamSet(p) if p.gesture == Some(true) && p.path != "transport.tempo" && self.perf_moves_shared() => {
+                return Route::Local;
             }
             // The tempo moves the jam's beat grid: the authority times it
             // (shown first, the bridge's engine would change tempo early).
@@ -803,6 +825,18 @@ impl Core {
         self.replica.role == Role::Bridge && self.replica.snapshots > 0 && self.replica.submitter.is_some()
     }
 
+    /// Whether input is being predicted (its edits are captured).
+    pub(super) fn replica_capturing(&self) -> bool {
+        self.replica.capture.is_some()
+    }
+
+    /// While input is predicted: the request an edit it made amounts to.
+    pub(super) fn replica_capture(&mut self, r: Request) {
+        if let Some(c) = &mut self.replica.capture {
+            c.push(r);
+        }
+    }
+
     /// What a bridge's hash covers: the state it shows, with the keys its
     /// own edits in flight hold put back to the authority's values. So
     /// anything else it shows that the authority does not have (a set
@@ -830,15 +864,19 @@ impl Core {
     pub fn replica_predict(&mut self, req: Request, origin: &str, client: &str, user: &str, seat: Option<String>) -> RpcResult {
         let req = match req {
             Request::ClipLaunch(p) => Request::ClipLaunch(self.launch_resolved(p, client)),
+            // A gesture that cannot go up as performance now: an edit.
+            Request::ParamSet(p) => Request::ParamSet(ParamSetParams { gesture: None, ..p }),
             r => r,
         };
         let sent = req.clone();
         let before = self.replica_doc();
         let acting = self.acting.replace(user.to_string());
+        self.replica.capture = Some(Vec::new());
         // Changes inside count as this request's (none journaled apart).
         self.in_request = true;
         let result = self.dispatch(req, origin, client, user);
         self.in_request = false;
+        let captured = self.replica.capture.take().unwrap_or_default();
         self.acting = acting;
         let result = result?;
         let sets: Vec<(String, Value)> = journal::diff(&before, &self.replica_doc())
@@ -857,6 +895,10 @@ impl Core {
                 })],
                 Err(_) => Vec::new(),
             },
+            // (Only the edits it made. A knob moved as performance goes up
+            // as a `perf.event`: with no request, its changed keys are
+            // not held here.)
+            Request::ControllerPress(_) | Request::ControllerKnob(_) | Request::MidiInput(_) => captured,
             r => vec![r],
         };
         if !sets.is_empty() || !requests.is_empty() {

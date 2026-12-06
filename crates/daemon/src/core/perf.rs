@@ -52,6 +52,9 @@ pub type Up = (PerfEvent, bool);
 pub(crate) struct Perf {
     /// A bridge: its link, which sends its players' events up.
     up: Option<tokio::sync::mpsc::UnboundedSender<Up>>,
+    /// A bridge: its link is connected (events sent while it is down are
+    /// lost: its players' moves are then edits, sent when it is back).
+    link_up: bool,
     /// The input being handled: who played it, where, and when.
     src: Option<Source>,
     /// Other players' events played here, and the late ones.
@@ -109,6 +112,11 @@ impl Core {
         self.perf.up = up;
     }
 
+    /// A bridge's link connected (`true`) or went down.
+    pub fn set_link_up(&mut self, up: bool) {
+        self.perf.link_up = up;
+    }
+
     /// A bridge's player's event, to send up now: on the authority's clock
     /// (none if there is no estimate to put it there yet).
     pub fn perf_stamped(&self, (mut event, local): Up) -> Option<PerfEvent> {
@@ -137,10 +145,26 @@ impl Core {
         self.perf.applying
     }
 
+    /// A player here moves a knob and the jam takes it as performance.
+    pub(super) fn perf_player_shared(&self) -> bool {
+        self.perf.src.is_some() && !self.perf.applying && self.perf_moves_shared()
+    }
+
     /// Performance travels: a bridge's link is up, or bridges follow.
     fn perf_shared(&self) -> bool {
         match self.replica.role {
             Role::Bridge => self.perf.up.is_some(),
+            Role::Authority => self.replica.replicating,
+        }
+    }
+
+    /// Knob moves travel: as `perf_shared`, and on a bridge only while its
+    /// link is connected with a clock estimate (a move is due on the
+    /// others at its stamp; one that cannot go now is an edit instead,
+    /// sent when the link is back).
+    pub(super) fn perf_moves_shared(&self) -> bool {
+        match self.replica.role {
+            Role::Bridge => self.perf.up.is_some() && self.perf.link_up && self.clock_offset().is_some(),
             Role::Authority => self.replica.replicating,
         }
     }
@@ -700,7 +724,7 @@ impl Core {
     /// out) and, for a player here, a `param` event to the others.
     pub(super) fn perf_param(&mut self, path: &str, value: f64) {
         let player = self.perf.src.is_some() && !self.perf.applying;
-        if path == "transport.tempo" || !self.perf_shared() || !(player || self.perf.applying) {
+        if path == "transport.tempo" || !self.perf_moves_shared() || !(player || self.perf.applying) {
             return;
         }
         let now = self.timing.clock.now();
@@ -824,7 +848,7 @@ impl Core {
                     self.bridged_hello(&client, &origin, &user, seat);
                     (client, origin)
                 };
-                let req = Request::ParamSet(ParamSetParams { path: d.path.clone(), value: d.value });
+                let req = Request::ParamSet(ParamSetParams { path: d.path.clone(), value: d.value, gesture: None });
                 if let Err(e) = self.handle(req, &origin, &client, Some(&user)) {
                     tracing::warn!("jam: {user}'s move of {}: {}", d.path, e.message);
                 }

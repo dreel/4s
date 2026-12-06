@@ -34,6 +34,8 @@ export function Knob(props: {
   defaultValue: number;
   format?: (v: number) => string;
   onChange: (v: number) => void;
+  /** A double-click back to the default (else `onChange`). */
+  onReset?: (v: number) => void;
   testId?: string;
   size?: number;
   /** Where modulation or automation has it now (a second marker). */
@@ -61,7 +63,7 @@ export function Knob(props: {
       data-value={value}
       data-moving={moving}
       title={`${props.label}: ${fmt(value)}${moving === undefined ? "" : ` (now ${fmt(moving)}: modulated or automated)`}`}
-      onDoubleClick={() => props.onChange(props.defaultValue)}
+      onDoubleClick={() => (props.onReset ?? props.onChange)(props.defaultValue)}
       {...drag}
     >
       <svg width={size} height={size}>
@@ -92,6 +94,8 @@ export function Fader(props: {
   height?: number;
   /** Double-click resets to this (default 0.8). */
   defaultValue?: number;
+  /** A reset (double-click), if it is sent otherwise than a drag. */
+  onReset?: (v: number) => void;
   /** Where modulation or automation has it now (a second marker). */
   moving?: number;
 }) {
@@ -105,7 +109,7 @@ export function Fader(props: {
       data-testid={props.testId}
       data-value={props.value}
       title={`${Math.round(props.value * 100)}%`}
-      onDoubleClick={() => props.onChange(props.defaultValue ?? 0.8)}
+      onDoubleClick={() => (props.onReset ?? props.onChange)(props.defaultValue ?? 0.8)}
       {...drag}
     >
       <div className="absolute bottom-0 left-0 right-0 rounded-b bg-amber-500/30" style={{ height: `${props.value * 100}%` }} />

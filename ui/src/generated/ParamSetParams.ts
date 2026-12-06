@@ -4,4 +4,11 @@ export type ParamSetParams = { path: string,
 /**
  * Clamped to the parameter's range.
  */
-value: number, };
+value: number, 
+/**
+ * A move of a knob or fader someone is turning (the app's drags): in a
+ * jam it travels as performance (`perf.event` kind `param`): the
+ * others take each value at `t + D`, and the authority sends one op
+ * when the gesture ends. Without it, one confirmed edit.
+ */
+gesture?: boolean | null, };

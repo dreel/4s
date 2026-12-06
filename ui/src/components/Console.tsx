@@ -202,7 +202,8 @@ function Strip({ channel, index, count }: { channel: ChannelInfo; index: number;
         <Fader
           value={volume}
           defaultValue={1}
-          onChange={(v) => void setParam(`mixer.${n}.volume`, v)}
+          onChange={(v) => void setParam(`mixer.${n}.volume`, v, true)}
+          onReset={(v) => void setParam(`mixer.${n}.volume`, v)}
           testId={`fader-${n}`}
           moving={moving}
         />
@@ -290,7 +291,7 @@ export function Console() {
           <div className="text-xs font-semibold text-zinc-300">Master</div>
           <Inserts n={0} />
           <div className="flex items-end gap-1">
-            <Fader value={master} onChange={(v) => void setParam("mixer.master.volume", v)} testId="fader-master" height={150} moving={masterMoving} />
+            <Fader value={master} onChange={(v) => void setParam("mixer.master.volume", v, true)} onReset={(v) => void setParam("mixer.master.volume", v)} testId="fader-master" height={150} moving={masterMoving} />
             <MasterMeters />
           </div>
           <div className="text-[10px] text-zinc-400 tabular-nums">{pct(master)}</div>

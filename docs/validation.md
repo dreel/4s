@@ -88,13 +88,16 @@ played into a solo daemon tick for tick. A held key survives a resync
 of its own bridge and is held exactly once on the others.
 `scripts/e2e-jam-knobs.sh` checks that a knob turned on one replica
 never shows elsewhere before `t + D`, reaches the bridges as one op per
-gesture, and leaves the hashes equal.
+gesture, and leaves the hashes equal (`4s set --gesture` too).
 `scripts/e2e-jam-optimistic.sh` runs two bridges on simulated 80 ms
 links: a bridge's own edit reads back and renders before the authority
 has it, a toggle goes up as a set, a structural edit waits a round trip,
 two bridges setting one step end in the authority's order with no
-flicker on the winner, a refused edit rolls back (journaled), and the
-hashes and renders agree at the end.
+flicker on the winner, a refused edit rolls back (journaled), Block
+presses and knobs on a bridge show at once and converge, and the hashes
+and renders agree at the end. `ui/e2e/jam.spec.ts` drags a knob in the
+app on a bridge: another bridge takes the moves `D` behind and gets one
+op.
 
 No jam check reads inside a timing window: a CI runner is slow and
 uneven, and a check that needs an edit still in flight (or another's op

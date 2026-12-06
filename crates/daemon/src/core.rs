@@ -1076,8 +1076,27 @@ impl Core {
     /// In a jam, a player's move (a CC, a knob, a `param` event) is
     /// performance too (`perf_param`).
     pub fn set_param_by_hand(&mut self, path: &str, value: f64, origin: &str) -> Result<ParamValue, RpcError> {
+        // A bridge's player moving the tempo (a mapped CC or knob): it is
+        // never shown first (it moves the beat grid, which the authority
+        // times), so it only goes up, as the `param.set` it amounts to.
+        if path == "transport.tempo" && self.replica_capturing() {
+            let id = self.param_id(path)?;
+            if !value.is_finite() {
+                return Err(RpcError::invalid("value must be a finite number"));
+            }
+            let value = self.params[id].info.clamp(value);
+            self.replica_capture(Request::ParamSet(ParamSetParams { path: path.to_string(), value, gesture: None }));
+            // The answer is the value still shown (on purpose: the tempo
+            // changes here when the authority's op arrives).
+            return Ok(ParamValue { path: path.to_string(), value: self.params[id].value, moving: None });
+        }
         let before = self.param_id(path).ok().map(|id| self.params[id].value);
         let set = self.set_param(path, value, origin)?;
+        // On a bridge, a move the jam does not take as performance is an
+        // edit it shows first (`replica_predict`).
+        if !self.perf_player_shared() {
+            self.replica_capture(Request::ParamSet(ParamSetParams { path: path.to_string(), value: set.value, gesture: None }));
+        }
         self.record_move(path, set.value);
         // A value that did not change is no move: it neither sends an
         // event nor keeps a gesture going.
@@ -2675,6 +2694,22 @@ impl Core {
                 ok(ParamListResult { params })
             }
             Request::ParamGet(p) => {
+                let id = self.param_id(&p.path)?;
+                let moving = self.moving.get(&p.path).copied();
+                ok(ParamValue { path: p.path, value: self.params[id].value, moving })
+            }
+            // A knob being turned: performance in a jam (`perf_event`).
+            // (Not the tempo: an edit, timed by the authority.)
+            Request::ParamSet(p) if p.gesture == Some(true) && p.path != "transport.tempo" => {
+                let ev = PerfEvent {
+                    t: None,
+                    user: None,
+                    seat: None,
+                    device: Some(origin.to_string()),
+                    kind: PerfKind::Param,
+                    data: PerfData { path: Some(p.path.clone()), value: Some(p.value), ..Default::default() },
+                };
+                self.perf_event(ev, origin, client, Some(user))?;
                 let id = self.param_id(&p.path)?;
                 let moving = self.moving.get(&p.path).copied();
                 ok(ParamValue { path: p.path, value: self.params[id].value, moving })

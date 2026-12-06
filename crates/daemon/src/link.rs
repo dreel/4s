@@ -432,6 +432,7 @@ async fn run(
             Ok(()) => return,
             Err(e) => {
                 tracing::warn!("jam link to {url}: {e}; retrying in {:.1} s", backoff.as_secs_f64());
+                core.lock().unwrap().set_link_up(false);
                 let mut st = status.lock().unwrap();
                 st.connected = false;
                 st.error = Some(e);
@@ -703,6 +704,7 @@ impl Session<'_> {
                                     return Err("that daemon is a bridge itself: join its authority".into());
                                 }
                                 *backoff = Duration::from_millis(250);
+                                self.core.lock().unwrap().set_link_up(true);
                                 let mut st = self.status.lock().unwrap();
                                 st.connected = true;
                                 st.error = None;

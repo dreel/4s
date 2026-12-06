@@ -75,6 +75,11 @@ enum Cmd {
         path: String,
         #[arg(allow_hyphen_values = true)]
         value: String,
+        /// One move of a knob being turned, as the app's drags are: in a
+        /// jam the others take it at `t + D` as performance, and the
+        /// authority sends one op when the turning stops (RFC 0014).
+        #[arg(long)]
+        gesture: bool,
     },
     /// Start playback.
     Play,
@@ -1540,8 +1545,8 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
             Request::StateGet(e),
         ],
         Cmd::Get { path } => vec![Request::ParamGet(ParamGetParams { path: path.clone() })],
-        Cmd::Set { path, value } => {
-            vec![Request::ParamSet(ParamSetParams { path: path.clone(), value: parse_value(value)? })]
+        Cmd::Set { path, value, gesture } => {
+            vec![Request::ParamSet(ParamSetParams { path: path.clone(), value: parse_value(value)?, gesture: gesture.then_some(true) })]
         }
         Cmd::Play => vec![Request::TransportPlay(e)],
         Cmd::Stop => vec![Request::TransportStop(e)],
@@ -1552,16 +1557,16 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
         Cmd::Metronome { state, level } => {
             let mut reqs = Vec::new();
             if let Some(s) = state {
-                reqs.push(Request::ParamSet(ParamSetParams { path: "metronome.on".into(), value: parse_value(s)? }));
+                reqs.push(Request::ParamSet(ParamSetParams { path: "metronome.on".into(), value: parse_value(s)?, gesture: None }));
             }
             if let Some(l) = level {
-                reqs.push(Request::ParamSet(ParamSetParams { path: "metronome.level".into(), value: parse_value(l)? }));
+                reqs.push(Request::ParamSet(ParamSetParams { path: "metronome.level".into(), value: parse_value(l)?, gesture: None }));
             }
             reqs.push(Request::StateGet(e));
             reqs
         }
         Cmd::Tempo { bpm } => {
-            vec![Request::ParamSet(ParamSetParams { path: "transport.tempo".into(), value: *bpm })]
+            vec![Request::ParamSet(ParamSetParams { path: "transport.tempo".into(), value: *bpm, gesture: None })]
         }
         Cmd::Pattern { instrument, cmd } => match cmd.clone().unwrap_or(PatternCmd::Show { voice: None }) {
             PatternCmd::Show { voice: v } => vec![Request::PatternGet(PatternGetParams {
@@ -1786,7 +1791,7 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
             }
         },
         Cmd::Send { from, to, level } => {
-            vec![Request::ParamSet(ParamSetParams { path: format!("mixer.{from}.send.{to}"), value: parse_value(level)? })]
+            vec![Request::ParamSet(ParamSetParams { path: format!("mixer.{from}.send.{to}"), value: parse_value(level)?, gesture: None })]
         }
         Cmd::Device { cmd } => match cmd {
             DeviceCmd::Types => vec![Request::DeviceTypes(e)],
@@ -2019,7 +2024,7 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
                 Request::SongGet(e),
             ],
             SongCmd::Loop { what, to } => {
-                let set = |path: &str, value: f64| Request::ParamSet(ParamSetParams { path: path.into(), value });
+                let set = |path: &str, value: f64| Request::ParamSet(ParamSetParams { path: path.into(), value, gesture: None });
                 let mut reqs = match (what.as_str(), to) {
                     ("off", None) => vec![set("song.loop", 0.0)],
                     ("song", None) => vec![set("song.loop", 1.0)],
@@ -3625,7 +3630,7 @@ mod tests {
             "channel add --name Hat", "channel rm 2", "channel rename 1 Kit", "channel move 2 1", "route drums.closed_hat 2",
             "mixer", "notes bass C2", "notes bass", "note bass 3 D#2!~", "key C2 --for 0.1", "trigger --note C2",
             "play", "stop", "tempo 128", "pattern", "pattern show kick",
-            "pattern set kick x---x---", "pattern set sd ----x---", "set mixer.1.pan -0.5", "pattern step kick 1 accent", "pattern toggle sd 5",
+            "pattern set kick x---x---", "pattern set sd ----x---", "set mixer.1.pan -0.5", "set mixer.1.pan 0.2 --gesture", "pattern step kick 1 accent", "pattern toggle sd 5",
             "pattern clear", "trigger kick", "watch", "render --bars 2", "project new",
             "project save beat", "project load beat", "project list", "midi ports",
             "midi connect Block", "midi disconnect Block", "midi monitor", "controller",

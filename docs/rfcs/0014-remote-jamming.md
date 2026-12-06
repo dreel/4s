@@ -745,8 +745,8 @@ open (`crates/daemon/src/core/replica.rs`):
 
 - **Which edits.** `Route::Predict` takes `param.set`, the pattern's
   set/step/note calls, `step.set`, `clip.set|add|remove|update`, lane
-  set/remove, `clip.launch`, and `song.back`, once the bridge has its
-  first snapshot (before
+  set/remove, `clip.launch`, `song.back`, `controller.press|knob`, and
+  MIDI input that edits, once the bridge has its first snapshot (before
   that they wait for the authority as in phase 2). Everything else waits
   as before, `seat.focus` included (focus is not replicated yet).
 - **Prediction** runs the request here, unjournaled (the authority's op
@@ -755,8 +755,18 @@ open (`crates/daemon/src/core/replica.rs`):
   The client is answered at once with the bridge's own result. What goes
   up (`replica.submit`, through the link's queue, so one client's
   requests stay in order) is the absolute request: a `pattern.toggle_step`
-  as the `pattern.set_step` it became, a launch with its clip resolved.
-  MIDI that edits is still refused on a bridge (the next part).
+  as the `pattern.set_step` it became, a launch with its clip resolved,
+  and a Block press, `controller.press`, a mapped CC or a controller knob
+  as the `step.set`, `clip.launch`, `song.back` or `param.set` it made
+  (captured as it runs, `replica_capture`).
+- **Knob moves** from a player here (MIDI, `perf.event`, and a
+  `param.set` with `gesture`, which the app's knob and fader drags send
+  and `4s set --gesture` too) are performance, as in phase 3, not
+  predicted edits; a knob moved through `controller.knob`, or while the
+  link is down or has no clock estimate yet (its events would be lost),
+  is a predicted `param.set`, sent when the link is back. The tempo is
+  never shown first: a tempo move goes up as a `param.set`. MIDI learn
+  is refused on a bridge (seats are the authority's).
 - **Confirmed state.** A bridge keeps the authority's replicated state
   apart (`confirmed`, with who set each key last); ops update it in
   full and the live state only for keys no edit of ours holds. Hashes
@@ -781,7 +791,8 @@ open (`crates/daemon/src/core/replica.rs`):
   flight, and how many were rolled back (`replica.status`: `predicted`,
   `overlay`, `rollbacks`).
 - **Testing**: `scripts/e2e-jam-optimistic.sh` (two bridges on 80 ms
-  links); see `docs/validation.md`.
+  links) and `ui/e2e/jam.spec.ts` (a knob dragged in the app on a
+  bridge); see `docs/validation.md`.
 
 ## Impact on the principles
 

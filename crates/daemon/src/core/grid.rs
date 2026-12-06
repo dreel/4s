@@ -190,6 +190,11 @@ impl Core {
             }
             self.launch(&id, clip, false)?;
             self.launch_changed(&id, origin);
+            // As the request it amounts to (a bridge sends it on).
+            self.replica_capture(match clip {
+                Some(n) => Request::ClipLaunch(ClipLaunchParams { instrument: Some(id), clip: Some(n), now: None }),
+                None => Request::SongBack(SongBackParams { instrument: Some(id), now: None }),
+            });
             return Ok(());
         }
         let Some((id, n)) = self.grid_target(seat) else { return Ok(()) };
@@ -206,11 +211,18 @@ impl Core {
             .iter()
             .any(|x| x.step == step && x.note == note);
         let none = BTreeMap::new();
-        if lit {
-            let note = if layout.mono { None } else { Some(note) };
-            self.edit_step(&id, n, RESOLUTION, step, note, false, &none, origin)
-        } else {
-            self.edit_step(&id, n, RESOLUTION, step, Some(note), true, &none, origin)
-        }
+        // A toggle, done as the set it amounts to (a bridge sends that on).
+        let (note, on) = if lit { (if layout.mono { None } else { Some(note) }, false) } else { (Some(note), true) };
+        self.edit_step(&id, n, RESOLUTION, step, note, on, &none, origin)?;
+        self.replica_capture(Request::StepSet(StepSetParams {
+            instrument: Some(id),
+            clip: Some(n),
+            resolution: Some(RESOLUTION),
+            step,
+            note,
+            on: Some(on),
+            expressions: none,
+        }));
+        Ok(())
     }
 }
