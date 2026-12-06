@@ -371,6 +371,12 @@ pub struct ReplicaFollowResult {
     /// Its own players' notes are not among them.
     #[serde(default)]
     pub held: Vec<HeldNote>,
+    /// The seq of the last event (`EventEnvelope::seq`) `held` includes:
+    /// a performance event up to it that reaches the bridge after it asked
+    /// to follow is already in `held` (0: unknown, all count).
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub events: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
