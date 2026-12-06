@@ -66,9 +66,10 @@ struct Args {
     /// phase 5), in MB: the least recently used that no pad plays go first.
     #[arg(long, env = "FOURS_BLOB_CACHE_MB", default_value_t = core::DEFAULT_BLOB_CACHE_MB)]
     blob_cache_mb: f64,
-    /// The largest sample file a bridge fetches from its authority, in MB
-    /// (default and most: the upload limit, 256 MB). A larger one is not
-    /// fetched: its pads stay silent and say why.
+    /// The largest sample file a bridge fetches from its authority, or
+    /// keeps of its own clients' loads, in MB (default and most: the
+    /// upload limit, 256 MB). A larger one is not fetched: its pads stay
+    /// silent and say why.
     #[arg(long, env = "FOURS_BLOB_MAX_MB")]
     blob_max_mb: Option<f64>,
     /// The engine's sample rate when there is no audio device (headless,
