@@ -6,6 +6,7 @@
 
 mod analysis;
 mod audio;
+mod clock;
 mod controller;
 mod core;
 mod hardware;
@@ -148,15 +149,16 @@ fn run(args: Args) -> Result<()> {
     }
 
     // Audio: try the default device unless disabled; fall back to null.
-    let (audio_status, link) = {
+    let (audio_status, link, clock) = {
         let device = if args.no_audio { None } else { Some(audio::default_device_config()) };
         match device {
             Some(Ok((name, sr, _ch))) => {
                 let (rt, link) = RtEngine::new(Engine::new(sr));
-                match audio::start_device(rt) {
+                let clock = Arc::new(clock::SessionClock::new(sr));
+                match audio::start_device(rt, clock.clone()) {
                     Ok(status) => {
                         tracing::info!("audio: {name} @ {sr} Hz");
-                        (status, link)
+                        (status, link, clock)
                     }
                     Err(e) => null_audio(Some(format!("{e}"))),
                 }
@@ -165,9 +167,7 @@ fn run(args: Args) -> Result<()> {
             None => null_audio(None),
         }
     };
-    // Nothing schedules timed commands live yet (RFC 0014 phase 3 will:
-    // remote notes at `t + D`); offline renders use them.
-    let fours_engine::EngineLink { commands, timed: _, mut feedback, mut returns } = link;
+    let fours_engine::EngineLink { commands, timed, mut feedback, mut returns } = link;
 
     // Must precede any other MIDI use so hotplugged devices are seen.
     midi::start_device_watcher();
@@ -180,6 +180,8 @@ fn run(args: Args) -> Result<()> {
         audio_status,
         journal_dir,
         host_user(),
+        timed,
+        clock,
     )));
     core.lock().expect("core").set_sample_cache_mb(args.sample_cache_mb);
     tracing::info!("data dir: {}", data_dir.display());
@@ -324,14 +326,15 @@ fn run(args: Args) -> Result<()> {
     }
 }
 
-fn null_audio(error: Option<String>) -> (fours_protocol::AudioStatus, fours_engine::EngineLink) {
+fn null_audio(error: Option<String>) -> (fours_protocol::AudioStatus, fours_engine::EngineLink, Arc<clock::SessionClock>) {
     if let Some(e) = &error {
         tracing::warn!("audio device unavailable ({e}); running headless");
     } else {
         tracing::info!("audio: disabled (--no-audio); running headless");
     }
     let (rt, link) = RtEngine::new(Engine::new(audio::NULL_SAMPLE_RATE));
-    let mut status = audio::start_null(rt);
+    let clock = Arc::new(clock::SessionClock::new(audio::NULL_SAMPLE_RATE));
+    let mut status = audio::start_null(rt, clock.clone());
     status.error = error;
-    (status, link)
+    (status, link, clock)
 }

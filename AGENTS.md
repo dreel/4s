@@ -126,6 +126,10 @@ scripts/check.sh                             # all tests: Rust, codegen, CLI e2e
   its clients' edits there; `4s jam` shows role, seq, and hash, `4s peers`
   the bridges, `4s jam leave` makes it an authority again.
   `scripts/e2e-jam.sh` runs an authority and two bridges on localhost.
+  `4s clock` shows a daemon's session clock (on a bridge: its offset to
+  the authority's, RTT, and beat phase); `4s jam delay 40ms` sets the
+  playout delay; `scripts/e2e-jam-time.sh` checks clocks and that play
+  starts on the same sample everywhere.
 - `4s journal export -o rec.json` saves a session; `4s journal replay rec.json`
   (into an isolated daemon -- it replaces the project) reproduces it and
   checks every step matches. See [docs/journal.md](docs/journal.md).

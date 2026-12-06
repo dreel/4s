@@ -43,7 +43,10 @@ memory only.
 that URL (RFC 0014; the same as `4s jam join URL` once it runs, without the
 unsaved-changes check, since a new daemon has nothing to lose). The
 authority's token comes from `FOURS_JOIN_TOKEN`. `--sim-network
-delay,jitter,loss` slows and drops the bridge's link, for tests.
+delay,jitter,loss` slows and drops the bridge's link, for tests: each
+message arrives its delay (plus up to the jitter, in ms) after it was sent,
+in order, and each one received drops the connection with probability
+`loss`.
 
 `start` launches `4sd` in its own process group (closing the terminal or
 Ctrl-C does not affect it), waits until it is ready, and returns. It is a

@@ -56,6 +56,11 @@ impl RtEngine {
         self.engine.session_sample()
     }
 
+    /// The session sample of the next frame `process` hands out.
+    pub fn handed_out(&self) -> u64 {
+        self.engine.handed_out()
+    }
+
     /// How long rendered audio takes to reach the listener (from the audio
     /// backend's timestamps); recording places live notes by it.
     pub fn set_output_latency(&mut self, secs: f64) {

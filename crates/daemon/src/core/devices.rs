@@ -153,6 +153,7 @@ impl Core {
                 // The engine drops its routes with it.
                 self.send(Command::RemoveModulator { slot: d.slot });
                 self.mod_used[d.slot as usize] = false;
+                self.forget_lfo_anchors(d.slot);
             } else {
                 self.send(Command::RemoveEffect { slot: d.slot });
                 self.effect_used[d.slot as usize] = false;

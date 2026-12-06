@@ -795,6 +795,78 @@ pub struct ReplicaOp {
     /// snapshot instead of applying keys.
     #[serde(default)]
     pub resync: bool,
+    /// When a transport or tempo change in it takes effect, on the
+    /// authority's session clock, and the beat clock from then.
+    #[serde(default)]
+    pub timing: Option<ReplicaTiming>,
+}
+
+/// The authority's beat clock (RFC 0014): the beat (since the song's tick
+/// 0, counting on through loops) is `beat` at session time `from` and runs
+/// at `tempo`; while playing, the song tick at beat `b` is `b * PPQ +
+/// shift` (before any loop wraps it), and bar lines fall every bar from
+/// beat `bar`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct BeatGrid {
+    pub from: f64,
+    pub beat: f64,
+    pub tempo: f64,
+    pub shift: f64,
+    pub bar: f64,
+}
+
+impl BeatGrid {
+    pub fn beat_at(&self, t: f64) -> f64 {
+        self.beat + (t - self.from) * self.tempo / 60.0
+    }
+    pub fn time_of(&self, beat: f64) -> f64 {
+        self.from + (beat - self.beat) * 60.0 / self.tempo
+    }
+    /// The first bar line at or after session time `t`.
+    pub fn next_bar(&self, t: f64) -> f64 {
+        let per_bar = (crate::TICKS_PER_BAR / crate::PPQ) as f64;
+        let k = ((self.beat_at(t) - self.bar) / per_bar - 1e-9).ceil();
+        self.time_of(self.bar + k * per_bar)
+    }
+}
+
+impl Default for BeatGrid {
+    fn default() -> Self {
+        Self { from: 0.0, beat: 0.0, tempo: 120.0, shift: 0.0, bar: 0.0 }
+    }
+}
+
+/// When an op's transport or tempo change takes effect.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaTiming {
+    /// On the authority's session clock, in seconds.
+    pub at: f64,
+    /// Ticks of metronome before the song (a recording's count-in).
+    #[serde(default)]
+    pub count_in: u32,
+    pub grid: BeatGrid,
+}
+
+/// The authority's clocks in a snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ReplicaClock {
+    pub grid: BeatGrid,
+    /// Free LFOs' phases.
+    pub lfos: Vec<LfoAnchor>,
+    /// The playout delay `D`, in ms.
+    pub delay_ms: f64,
+}
+
+/// A free LFO's cycles are `cycles + hz * (t - from)` at session time `t`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct LfoAnchor {
+    /// The modulator device's id.
+    pub device: String,
+    /// The LFO within it, 0-based.
+    pub lfo: u8,
+    pub from: f64,
+    pub cycles: f64,
+    pub hz: f64,
 }
 
 /// Identity and location of a running daemon. Returned by `daemon.info` and
@@ -991,6 +1063,11 @@ pub enum Event {
     /// while bridges follow it; a bridge that had another hash at that seq
     /// follows again for a snapshot.
     ReplicaHash { seq: u64, hash: String },
+    /// The authority's session clock moved at once (a stall, a machine
+    /// that slept): its `shift` in all and its count of `moves`, so its
+    /// bridges put their clock exchanges on its clock as it is now without
+    /// waiting for the next one.
+    ClockShift { shift: f64, moves: u64 },
     /// This subscriber fell behind and missed events; refetch `state.get`.
     Lagged { missed: u32 },
 }
@@ -1025,6 +1102,7 @@ impl Event {
             Event::Reset => "reset",
             Event::ReplicaOp { .. } => "replica_op",
             Event::ReplicaHash { .. } => "replica_hash",
+            Event::ClockShift { .. } => "clock_shift",
             Event::Lagged { .. } => "lagged",
         }
     }

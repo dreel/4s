@@ -19,6 +19,7 @@ mod samples;
 mod seats;
 mod sources;
 mod song;
+mod timing;
 
 use crate::controller::{BlockInput, BlockMap, Controller, decode_block};
 use crate::hardware::{self, Hardware};
@@ -195,6 +196,8 @@ pub struct Core {
     segment_base: ProjectFile,
     /// This daemon's place in a jam (RFC 0014, `replica.rs`).
     replica: replica::Replica,
+    /// The session clock and the jam's time (`timing.rs`).
+    timing: timing::Timing,
 }
 
 /// An open `history.group_begin` on one connection.
@@ -220,6 +223,8 @@ impl Core {
         audio: AudioStatus,
         journal_dir: Option<PathBuf>,
         host_user: String,
+        timed: Producer<fours_engine::Timed>,
+        clock: Arc<crate::clock::SessionClock>,
     ) -> Self {
         let block_map = BlockMap::load_or_create(&data_dir.join("livid-block.json"));
         // Uploads left unfinished by a daemon that stopped.
@@ -286,6 +291,7 @@ impl Core {
             segment_seq: 0,
             segment_base: default_project(),
             replica: replica::Replica::new(),
+            timing: timing::Timing::new(clock, timed),
         };
         core.rebuild_params();
         core.apply_project_file(&default_project(), "engine").expect("default project applies");
@@ -1075,7 +1081,11 @@ impl Core {
         if self.params[id].value != value {
             self.params[id].value = value;
             let target = self.params[id].target;
-            self.send(Command::SetParam { target, value: value as f32 });
+            if path == "transport.tempo" {
+                self.send_tempo(target, value as f32);
+            } else {
+                self.send(Command::SetParam { target, value: value as f32 });
+            }
             self.emit(origin, Event::ParamChanged { path: path.to_string(), value });
             self.mark_dirty(origin);
         }
@@ -1101,11 +1111,13 @@ impl Core {
 
     /// Play from tick 0 after `count_in` ticks of metronome.
     fn start(&mut self, origin: &str, count_in: u32) -> TransportState {
-        // Wait for the engine's confirmation only if the command got there.
-        match self.commands.push(Command::Play { count_in }) {
-            Ok(()) => self.starting += 1,
-            Err(_) => tracing::warn!("engine command queue full; dropped Play"),
-        }
+        self.start_engine(count_in);
+        self.start_state(origin);
+        self.transport_state()
+    }
+
+    /// The core's side of a start (the engine's is `start_engine`).
+    fn start_state(&mut self, origin: &str) {
         self.play_tick = 0;
         self.song_pos = None;
         // Launched clips start with the song; waiting switches land.
@@ -1114,7 +1126,6 @@ impl Core {
             self.playing = true;
             self.emit(origin, Event::Transport { playing: true });
         }
-        self.transport_state()
     }
 
     /// Every track plays what it was asked to from the song's start (on
@@ -1137,12 +1148,18 @@ impl Core {
     }
 
     fn stop(&mut self, origin: &str) -> TransportState {
+        self.stop_engine();
+        self.stop_state(origin);
+        self.transport_state()
+    }
+
+    /// The core's side of a stop (the engine's is `stop_engine`).
+    fn stop_state(&mut self, origin: &str) {
         // Stopping ends a take, keeping what was played.
         if self.take.is_some() {
             self.end_take();
             self.record_changed(origin);
         }
-        self.send(Command::Stop);
         self.settle_launches(origin);
         if self.playing {
             self.playing = false;
@@ -1150,7 +1167,6 @@ impl Core {
             self.emit(origin, Event::Transport { playing: false });
             self.refresh_controller(origin, false);
         }
-        self.transport_state()
     }
 
     // ---- held notes ----------------------------------------------------------
@@ -1451,6 +1467,7 @@ impl Core {
     // ---- engine feedback ---------------------------------------------------
 
     pub fn handle_feedback(&mut self, fb: Feedback) {
+        self.timing_feedback(&fb);
         match fb {
             Feedback::Step { tick, pos, time } => {
                 if !self.playing || self.starting > 0 {
@@ -1483,11 +1500,14 @@ impl Core {
             // Playing without a loop stops at the song's end, unless
             // recording (which can go on past it, making the song longer).
             Feedback::SongEnd { .. } => {
+                // At once, on every replica (each engine reaches the end on
+                // its own): not scheduled like a stop someone asked for.
                 if self.playing && self.starting == 0 && self.take.is_none() {
-                    self.stop("engine");
+                    self.send(Command::Stop);
+                    self.stop_state("engine");
                 }
             }
-            Feedback::Live { .. } | Feedback::Stopped { .. } => {}
+            Feedback::Live { .. } | Feedback::Stopped { .. } | Feedback::BeatAnchor { .. } | Feedback::LfoAnchor { .. } => {}
             Feedback::Moved { target, value } => {
                 if let Some(p) = self.by_target.get(&target).map(|i| &self.params[*i]) {
                     self.moving_next.insert(p.info.path.clone(), (value as f64 * 1e6).round() / 1e6);
@@ -2778,6 +2798,8 @@ impl Core {
             | Request::ReplicaSubmit(_)
             | Request::ReplicaPing(_)
             | Request::SessionPeers(_) => Err(RpcError::failed("handled by connection")),
+            Request::ClockPing(p) => ok(self.clock_info(p.sent, self.timing.clock.now())),
+            Request::JamDelay(p) => ok(self.set_jam_delay(p.ms)?),
             Request::HistoryUndo(_)
             | Request::HistoryRedo(_)
             | Request::HistoryGet(_)

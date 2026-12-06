@@ -11,7 +11,9 @@ how daemons, clients, and controllers are arranged.
 > is an authority; `4s jam join <url>` makes one a bridge that replicates
 > the authority's state and forwards its clients' edits there
 > ([RFC 0014, phase 2 as built](rfcs/0014-remote-jamming.md#phase-2-as-built)).
-> Bridges render their own audio; time-aligned playback is phase 3.
+> Bridges render their own audio, with their clocks synced to the
+> authority's and the transport scheduled to start on the same sample
+> everywhere ([phase 3 as built](rfcs/0014-remote-jamming.md#phase-3-as-built)).
 
 ## One binary, two roles
 

@@ -31,7 +31,7 @@
 use crate::dsp::{Smoother, soft_clip};
 use crate::effect::{AudioEffect, COMMON_PARAMS, ProcessContext};
 use crate::instrument::{Instrument, MAX_BLOCK, MAX_OUTPUTS};
-use crate::modulator::{ModContext, Modulator};
+use crate::modulator::{LFOS, ModContext, Modulator};
 use crate::params::*;
 use fours_protocol::{
     ClipEvent, DEFAULT_CLIP_LENGTH, MAX_CHANNELS, MAX_CLIP_TICKS, MAX_CLIPS, MAX_EFFECTS, MAX_EVENTS, MAX_INSERTS,
@@ -165,6 +165,15 @@ pub enum Command {
     /// Start from tick 0, after `count_in` ticks of metronome only.
     Play { count_in: u32 },
     Stop,
+    /// Run the sequencer and the beat clock `rate` times as fast against
+    /// the sample clock (within 0.1%): a jam's bridge trims it to keep its
+    /// beat in phase with the authority's (RFC 0014).
+    Rate { rate: f64 },
+    /// Set the synced LFOs' beat clock: `beat` at session sample `from`
+    /// (which may be before this engine's start), at the current tempo.
+    BeatAnchor { from: f64, beat: f64 },
+    /// Anchor a free LFO's phase (`Modulator::set_anchor`).
+    LfoAnchor { slot: u8, lfo: u8, from: f64, cycles: f64, hz: f64 },
 }
 
 impl std::fmt::Debug for Command {
@@ -199,6 +208,9 @@ impl std::fmt::Debug for Command {
             Command::PitchBend { slot, semitones } => write!(f, "PitchBend({slot}, {semitones})"),
             Command::Play { count_in } => write!(f, "Play({count_in})"),
             Command::Stop => write!(f, "Stop"),
+            Command::Rate { rate } => write!(f, "Rate({rate})"),
+            Command::BeatAnchor { from, beat } => write!(f, "BeatAnchor({from}, {beat})"),
+            Command::LfoAnchor { slot, lfo, from, cycles, hz } => write!(f, "LfoAnchor({slot}, {lfo}, {from}, {cycles}, {hz})"),
         }
     }
 }
@@ -235,6 +247,11 @@ pub enum Feedback {
     /// The end of a meter period's `Moved` messages: parameters not in them
     /// are at their values set by hand.
     MovedDone,
+    /// The synced LFOs' beat clock moved its anchor: `beat` at session
+    /// sample `from`, then `tempo` (at meter rate, when it changed).
+    BeatAnchor { from: f64, beat: f64, tempo: f32 },
+    /// A free LFO moved its anchor (`Modulator::anchor`).
+    LfoAnchor { slot: u8, lfo: u8, from: f64, cycles: f64, hz: f64 },
 }
 
 struct Slot {
@@ -569,8 +586,15 @@ pub struct Engine {
     /// it runs while stopped too), as a function of the session sample
     /// (RFC 0014), not a sum of blocks: the beat at `beat_anchor.0` and the
     /// tempo since. Play and tempo changes move the anchor.
-    beat_anchor: (u64, f64),
+    beat_anchor: (f64, f64),
     beat_tempo: f32,
+    /// How fast the sequencer and the beat clock run against this engine's
+    /// sample clock: 1, or within 0.1% of it while a jam's bridge keeps
+    /// its beat in phase with the authority's (RFC 0014, `Command::Rate`).
+    rate: f64,
+    /// The anchors last reported (`Feedback::BeatAnchor`, `LfoAnchor`).
+    beat_sent: Option<(f64, f64, f32)>,
+    lfo_sent: [[Option<(f64, f64, f64)>; LFOS]; MAX_MODULATORS],
     master: Smoother,
     master_bus: Vec<f32>,
     master_peak: [f32; 2],
@@ -589,6 +613,10 @@ pub struct Engine {
     wrapped_at: Option<u64>,
     /// Absolute sample position at which it fires.
     next_tick_at: f64,
+    /// A locate made the tick that just fired (at this sample) fire again
+    /// from the located position: launched clips, the click, and its time
+    /// stay the first firing's.
+    refire: Option<u64>,
     /// Samples between the last tick fired and the next.
     tick_len: f64,
     /// Seconds from rendering a sample to hearing it (set by the audio
@@ -647,8 +675,11 @@ impl Engine {
             moved_reported: false,
             moved_quiet: 0,
             snap_lanes: SnapLanes::Off,
-            beat_anchor: (0, 0.0),
+            beat_anchor: (0.0, 0.0),
             beat_tempo: globals[TEMPO].clamp(20.0, 300.0),
+            rate: 1.0,
+            beat_sent: None,
+            lfo_sent: [[None; LFOS]; MAX_MODULATORS],
             master: Smoother::new(sr, 0.01, volume_to_gain(globals[MASTER_VOLUME])),
             master_bus: vec![0.0; MAX_BLOCK * 2],
             master_peak: [0.0; 2],
@@ -660,6 +691,7 @@ impl Engine {
             ended: false,
             wrapped_at: None,
             next_tick_at: 0.0,
+            refire: None,
             tick_len: 1.0,
             output_latency: 0.0,
             click: Click::new(sr),
@@ -679,6 +711,12 @@ impl Engine {
     /// far; up to a cell ahead of what has been handed out).
     pub fn session_sample(&self) -> u64 {
         self.pos
+    }
+
+    /// The session sample the next frame handed out is: what a listener
+    /// hears next (output latency aside).
+    pub fn handed_out(&self) -> u64 {
+        self.pos - self.buffered() as u64
     }
 
     /// Frames rendered but not yet handed out.
@@ -1043,7 +1081,20 @@ impl Engine {
                 } else if self.playing {
                     // Launched clips play on.
                     self.release_arrangement_notes();
+                    // The song is at `tick` on the tick nearest this sample:
+                    // if one fired just before (a bridge's ticks can fall a
+                    // sample either side of the authority's bar line), that
+                    // one was it: it fires again now, from `tick`, as the
+                    // same tick of the grid (its notes this much late).
+                    let prev = self.next_tick_at - self.tick_len;
+                    // (Not a count-in tick: the song has not played one.)
+                    let fired = self.tick_len > 0.0 && self.tick > self.count_in && (self.pos as f64 - prev) < self.tick_len / 2.0;
                     self.song_pos = tick as u64;
+                    if fired {
+                        self.next_tick_at = prev;
+                        self.tick -= 1;
+                        self.refire = Some(prev.ceil() as u64);
+                    }
                     self.ended = false;
                 }
             }
@@ -1093,13 +1144,30 @@ impl Engine {
                 self.song_pos = self.start_pos;
                 // Synced modulators count from the song's start (the
                 // count-in is before it).
-                self.beat_anchor = (self.pos, (self.start_pos as f64 - self.count_in as f64) / PPQ as f64);
+                self.beat_anchor = (self.pos as f64, (self.start_pos as f64 - self.count_in as f64) / PPQ as f64);
                 self.beat_tempo = self.globals[TEMPO].clamp(20.0, 300.0);
                 self.ended = false;
                 self.wrapped_at = None;
                 self.next_tick_at = self.pos as f64;
-                self.tick_len = self.step_samples(0) / TICKS_PER_STEP as f64;
+                self.tick_len = self.step_samples(0) / TICKS_PER_STEP as f64 / self.rate;
                 emit(Feedback::Started { time: self.time() });
+            }
+            Command::Rate { rate } => {
+                let rate = rate.clamp(0.999, 1.001);
+                if rate != self.rate {
+                    // The beat so far stands; the new rate counts from here.
+                    self.beat_anchor = (self.pos as f64, self.beat_at(self.pos));
+                    self.rate = rate;
+                }
+            }
+            Command::BeatAnchor { from, beat } => {
+                self.beat_tempo = self.globals[TEMPO].clamp(20.0, 300.0);
+                self.beat_anchor = (from, beat);
+            }
+            Command::LfoAnchor { slot, lfo, from, cycles, hz } => {
+                if let Some(Some(m)) = self.modulators.get_mut(slot as usize) {
+                    m.set_anchor(lfo as usize, (from, cycles, hz));
+                }
             }
             Command::Stop => {
                 if self.playing {
@@ -1255,7 +1323,7 @@ impl Engine {
     /// anchor).
     fn beat_at(&self, at: u64) -> f64 {
         let (from, beat) = self.beat_anchor;
-        beat + at.saturating_sub(from) as f64 / self.sr as f64 * self.beat_tempo as f64 / 60.0
+        beat + (at as f64 - from) / self.sr as f64 * self.beat_tempo as f64 * self.rate / 60.0
     }
 
     /// Advance the modulators by `n` frames and move every modulated target
@@ -1263,7 +1331,7 @@ impl Engine {
     fn modulate(&mut self, n: usize) {
         let tempo = self.globals[TEMPO].clamp(20.0, 300.0);
         if tempo != self.beat_tempo {
-            self.beat_anchor = (self.pos, self.beat_at(self.pos));
+            self.beat_anchor = (self.pos as f64, self.beat_at(self.pos));
             self.beat_tempo = tempo;
         }
         let ctx = ModContext { sr: self.sr, tempo, beat: self.beat_at(self.pos), session: self.pos };
@@ -1371,13 +1439,14 @@ impl Engine {
     /// this position.
     fn fire_tick(&mut self, emit: &mut impl FnMut(Feedback)) {
         let tick = self.tick;
+        let refire = self.refire.take();
         // Beats click from the count-in's first tick; `count_in` is whole
         // bars, so the song's downbeats are the count-in's too.
-        if tick % PPQ as u64 == 0 && (tick < self.count_in || self.globals[METRONOME] >= 0.5) {
+        if refire.is_none() && tick % PPQ as u64 == 0 && (tick < self.count_in || self.globals[METRONOME] >= 0.5) {
             self.click.start(self.sr, tick % TICKS_PER_BAR as u64 == 0);
         }
         if tick < self.count_in {
-            self.tick_len = self.step_samples((tick / TICKS_PER_STEP as u64) as u32) / TICKS_PER_STEP as f64;
+            self.tick_len = self.step_samples((tick / TICKS_PER_STEP as u64) as u32) / TICKS_PER_STEP as f64 / self.rate;
             self.next_tick_at += self.tick_len;
             self.tick = tick + 1;
             return;
@@ -1387,7 +1456,7 @@ impl Engine {
         if self.snap_lanes == SnapLanes::Armed {
             self.snap_lanes = SnapLanes::First;
         }
-        let time = self.time();
+        let time = refire.map_or_else(|| self.time(), |at| at as f64 / self.sr as f64);
         let looping = self.song_loop();
         // A range loops when the song reaches its end (playing from past it
         // goes on); the whole song, from anywhere past it.
@@ -1432,6 +1501,8 @@ impl Engine {
             // started; else the placement under the song position (notes
             // end with it).
             let (index, pos, until) = match t.launched {
+                // (They played this tick already.)
+                Some(_) if refire.is_some() => continue,
                 Some((c, since)) => (c, ((song - since) % self.clips[c as usize].length.max(1) as u64) as u32, None),
                 None => {
                     let Some(p) = t.placement_at(song_pos) else {
@@ -1470,7 +1541,7 @@ impl Engine {
             }
         }
         // Swing pairs count from the song's first step.
-        self.tick_len = self.step_samples((song_pos / TICKS_PER_STEP as u64) as u32) / TICKS_PER_STEP as f64;
+        self.tick_len = self.step_samples((song_pos / TICKS_PER_STEP as u64) as u32) / TICKS_PER_STEP as f64 / self.rate;
         self.next_tick_at += self.tick_len;
         self.tick = tick + 1;
         self.song_pos = song_pos + 1;
@@ -1712,6 +1783,22 @@ impl Engine {
             self.moved_reported = self.moved_len > 0;
             self.moved_quiet = 0;
         }
+        let beat = (self.beat_anchor.0, self.beat_anchor.1, self.beat_tempo);
+        if self.beat_sent != Some(beat) {
+            self.beat_sent = Some(beat);
+            emit(Feedback::BeatAnchor { from: beat.0, beat: beat.1, tempo: beat.2 });
+        }
+        for (slot, m) in self.modulators.iter().enumerate() {
+            for lfo in 0..LFOS {
+                let a = m.as_ref().and_then(|m| m.anchor(lfo));
+                if self.lfo_sent[slot][lfo] != a {
+                    self.lfo_sent[slot][lfo] = a;
+                    if let Some((from, cycles, hz)) = a {
+                        emit(Feedback::LfoAnchor { slot: slot as u8, lfo: lfo as u8, from, cycles, hz });
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1807,6 +1894,58 @@ pub(crate) mod tests {
         let steps: Vec<u64> =
             fb.iter().filter_map(|f| if let Feedback::Step { pos, .. } = f { Some(*pos / 24) } else { None }).collect();
         assert_eq!(&steps[..17], &(0..17).collect::<Vec<u64>>()[..]);
+    }
+
+    /// A locate while playing timed a sample either side of a tick (a
+    /// bridge's ticks fall where its clock puts them) lands the song on
+    /// that tick, not the next one.
+    #[test]
+    fn a_locate_lands_on_the_nearest_tick() {
+        for at in [95_999u64, 96_000, 96_001] {
+            let mut e = drum_engine();
+            let mut fb = vec![];
+            let _ = e.apply(Command::Play { count_in: 0 }, &mut |_| {});
+            // 120 bpm: a tick is 250 samples; the bar line is at 96000.
+            let _ = e.schedule(at, Command::Locate { tick: 768 }, &mut |f| fb.push(f));
+            render_secs(&mut e, 2.5, &mut fb);
+            let t = fb
+                .iter()
+                .find_map(|f| match f {
+                    Feedback::Step { pos: 792, time, .. } => Some(*time),
+                    _ => None,
+                })
+                .unwrap();
+            assert!((t * 48000.0 - 102_000.0).abs() <= 1.0, "locate at {at}: tick 792 at sample {}", t * 48000.0);
+        }
+    }
+
+    #[test]
+    fn a_locate_just_after_a_tick_plays_the_located_tick() {
+        // Bar 3 (tick 768) of the arrangement has a kick on its downbeat;
+        // bar 1 has none. Locating there just after a tick fired (or just
+        // before one) plays it at once, on the same grid.
+        for at in [95_999u64, 96_000, 96_001, 96_100] {
+            let mut e = drum_engine();
+            let mut fb = vec![];
+            load_clip(&mut e, 1, drum_event(Voice::Kick, 0, STEP_ON));
+            let _ = e.apply(
+                Command::AddPlacement { slot: 0, placement: Placement { start: 768, length: 384, offset: 0, clip: 1 } },
+                &mut |_| {},
+            );
+            let _ = e.apply(Command::Play { count_in: 0 }, &mut |_| {});
+            let _ = e.schedule(at, Command::Locate { tick: 768 }, &mut |f| fb.push(f));
+            render_secs(&mut e, 2.2, &mut fb);
+            let hits = drum_hits(&fb);
+            let first = hits.first().map(|h| h.1 * 48000.0);
+            assert!(first.is_some_and(|s| (s - at as f64).abs() <= 250.0), "locate at {at}: first kick at {first:?}");
+            assert!(fb.iter().any(|f| matches!(f, Feedback::Step { pos: 768, .. })), "locate at {at}: no step at 768");
+            // The grid did not move: tick 792 still at sample 102000.
+            let t = fb.iter().find_map(|f| match f {
+                Feedback::Step { pos: 792, time, .. } => Some(*time),
+                _ => None,
+            });
+            assert!(t.is_some_and(|t| (t * 48000.0 - 102_000.0).abs() <= 1.0), "locate at {at}: tick 792 at {t:?}");
+        }
     }
 
     #[test]

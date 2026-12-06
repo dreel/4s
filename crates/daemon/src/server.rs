@@ -23,6 +23,7 @@ pub struct Daemon {
     pub started: std::time::Instant,
     /// The jam: a bridge's link, an authority's bridges (RFC 0014).
     pub jam: Arc<Jam>,
+    pub clock: Arc<crate::clock::SessionClock>,
 }
 
 /// How often an authority sends bridges its hash.
@@ -49,7 +50,26 @@ pub async fn serve(
             }
         });
     }
-    let daemon = Arc::new(Daemon { info, shutdown, started: std::time::Instant::now(), jam });
+    let clock = core.lock().unwrap().session_clock();
+    {
+        // The authority's clock moving at once reaches its bridges at once.
+        let (core, jam, clock) = (core.clone(), jam.clone(), clock.clone());
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_millis(20));
+            let mut last = clock.moves();
+            loop {
+                every.tick().await;
+                let moves = clock.moves();
+                if moves != last {
+                    last = moves;
+                    if jam.has_peers() {
+                        core.lock().unwrap().clock_shifted(clock.shift(), moves);
+                    }
+                }
+            }
+        });
+    }
+    let daemon = Arc::new(Daemon { info, shutdown, started: std::time::Instant::now(), jam, clock });
     loop {
         let (stream, addr) = match listener.accept().await {
             Ok(x) => x,
@@ -232,7 +252,7 @@ async fn handle_text(
         Request::ReplicaJoin(p) => {
             daemon.jam.join(core, p.url, p.token, p.force.unwrap_or(false)).map(|i| serde_json::to_value(i).unwrap())
         }
-        Request::ReplicaLeave(_) => daemon.jam.leave(core).map(|i| serde_json::to_value(i).unwrap()),
+        Request::ReplicaLeave(_) => daemon.jam.leave(core).await.map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaResync(_) => daemon.jam.resync(core).map(|i| serde_json::to_value(i).unwrap()),
         Request::ReplicaFollow(p) => follow(core, daemon, conn, tx, p),
         Request::ReplicaSubmit(p) => {
@@ -244,6 +264,11 @@ async fn handle_text(
                 None => c.replica_submit(p, &client, &origin),
             };
             Ok(serde_json::to_value(r).unwrap())
+        }
+        Request::ClockPing(p) => {
+            // Stamped before taking the core lock, which may be busy.
+            let now = daemon.clock.now();
+            Ok(serde_json::to_value(core.lock().unwrap().clock_info(p.sent, now)).unwrap())
         }
         Request::ReplicaPing(p) => {
             daemon.jam.peer_rtt(conn.id, p.rtt_ms);
@@ -352,7 +377,7 @@ fn follow(
     let r = r?;
     let (rx, _) = c.subscribe();
     drop(c);
-    let types = vec!["replica_op".to_string(), "replica_hash".to_string()];
+    let types = vec!["replica_op".to_string(), "replica_hash".to_string(), "clock_shift".to_string()];
     conn.subscription = Some(forward_events(rx, Some(types), tx));
     if r.snapshot.is_some() {
         tracing::info!("bridge {} follows from a snapshot at {}", conn.name, r.seq);

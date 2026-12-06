@@ -574,6 +574,99 @@ open (`crates/daemon/src/core/replica.rs`, `crates/daemon/src/link.rs`):
   connection on a lost one. `scripts/e2e-jam.sh` runs an authority and two
   bridges.
 
+### Phase 3 as built
+
+Clock and transport (`crates/daemon/src/clock.rs`,
+`crates/daemon/src/core/timing.rs`):
+
+- **Session clock.** A daemon's session time is its engine's sample
+  clock, readable from any thread: the audio callback stamps the sample
+  it hands out with the instant it does, and the clock keeps the earliest
+  line through those stamps (callbacks run late, never early), moving it
+  later only slowly (a slow audio clock) or at once after a 20 ms gap (a
+  machine that slept). The authority's epoch is its engine's start.
+- **`clock.ping {sent}`** answers with `ClockInfo`: the daemon's session
+  time, its Unix epoch, and on a bridge its estimate of the authority's
+  clock and how it keeps the beat (`4s clock`). The link exchanges six
+  pings before it follows (so a snapshot can be placed on the
+  authority's clock), then one a second for 15 s, then every 3 s. The
+  estimate is the offset of the lowest-RTT exchange of the last minute,
+  or, once exchanges within 0.5 ms of it span 10 s, a line through them
+  (drift). The authority stamps a ping before it takes the core lock.
+  When either session clock moves at once (its engine's first run, a
+  stall over 20 ms, and the move back earlier when the first callback
+  after a stall ran late), the older exchanges are put on the clock as
+  it is now: each daemon reports the moves it has made, in all
+  (`ClockInfo.shift`) and how many (`moves`), and the bridge keeps both
+  its own and the authority's with each exchange. The authority also
+  sends a `clock_shift` event to its bridges when it moves, so they
+  need not wait for the next exchange; of two shifts from it, the one
+  with more moves is the newer (an answer made before a move can arrive
+  after the event). Without this, a bridge stalled for 300 ms kept an
+  estimate 300 ms off until its best exchanges aged out, and a stalled
+  authority's locate landed 300 ms (later, a few ms) apart on its
+  bridges (`scripts/e2e-jam-time.sh` stalls each).
+- **Scheduled transport.** Once bridges follow, the authority schedules
+  its transport on its own engine with timed commands too: play from
+  stopped and stop at now + `D`; play while playing, locate while
+  playing, and tempo changes while playing at the first bar line at
+  least `D` ahead; each after the last one scheduled, so they reach the
+  engine in order. Stop is not moved to a bar line (it should feel
+  immediate). Bar lines count from where play started (a count-in's
+  first bar), every four beats. A solo daemon still applies them at
+  once.
+- **Ops carry timing.** `ReplicaOp.timing {at, count_in, grid}` says when
+  the change takes effect on the authority's clock and the beat clock
+  from then (`BeatGrid`: beat `beat` at `from`, `tempo`, the song tick as
+  `beat * PPQ + shift`, bar lines from `bar`); the timing is not part of
+  the replicated state, so the hash does not change. A play while
+  playing (a restart) is an op with timing and no keys, and so is a
+  locate while playing to where the song last located. A tempo change
+  while stopped carries its time too, so a bridge sets the synced LFOs'
+  beat clock where the authority's is.
+- **A bridge** applies a timed change at its local sample for `at`. One
+  that arrives too late (a slow link, a reconnect) and joining while
+  playing jump onto the authority's beat instead: at its first bar line
+  at least 100 ms ahead, from the song position it will be at then
+  (wrapped by the song's loop), with the beat clock set to the
+  authority's. `D` must cover the link's one-way delay, or play starts a
+  bar late on that bridge (still on the beat). A bridge queues each
+  transport change no earlier than the last one it queued (the engine
+  applies timed commands in time order), so a stop or locate that
+  arrives before a jump's start is not overtaken by it. A snapshot while
+  playing (a resync) leaves a bridge that is on the beat playing. The
+  song's end stops each engine at once, unscheduled. A locate lands the
+  song on the tick nearest its sample (a bridge's ticks fall a sample
+  either side of the authority's bar line, which otherwise put it a
+  tick, 5 ms, behind). `4s clock` counts the timed changes that arrived
+  late (`late_changes`) and gives where the song is, exactly
+  (`song_zero`: when it was at tick 0 at the tempo now, on the
+  authority's clock, from the engine's last step), which the e2e
+  compares across replicas instead of reading ticks through the CLI.
+- **The PLL.** On each beat a bridge's sequencer plays, it compares the
+  local time (put on the authority's clock) with when the authority's
+  beat clock says that beat is, and runs its sequencer and beat clock
+  faster or slower by the error over 2 s, at most 0.05%
+  (`Command::Rate`). An error over 50 ms jumps instead. `4s clock` shows
+  the last phase error, the rate, and the jumps.
+- **Snapshots** carry the authority's beat grid, its free LFOs' anchors
+  (from the engine's `BeatAnchor`/`LfoAnchor` feedback), and `D`; a
+  bridge maps them to its samples.
+- **`jam.delay {ms}`** (`4s jam delay 40ms`) sets `D`, an authority
+  edit (journaled, replicated as `jam:delay`), 0 to 500 ms;
+  `replica.status` reports it.
+- **`--sim-network`** now delivers each message its delay after it was
+  sent without waiting for the ones before (messages pipeline), and
+  sleeps precisely (tokio's timer rounds up to whole milliseconds, which
+  skewed the clock estimate).
+- **Testing**: `scripts/e2e-jam-time.sh` checks each bridge's offset
+  against the truth on one machine (each daemon's `epoch_unix`), that
+  play, a restart, and a tempo change land on the same sample everywhere,
+  the PLL's phase, and a bridge that joins while playing landing on a bar
+  line. A joiner's start is the authority's bar line exactly, mapped to
+  its engine through the clock estimate it has then (a few exchanges):
+  the e2e allows 2 ms there, and 1 ms for the beat the PLL holds after.
+
 ## Impact on the principles
 
 - **Agent-drivable / API parity**: every new method has a CLI command
