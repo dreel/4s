@@ -174,10 +174,34 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   sends only past the last op), the next hash check forces a snapshot
   (hash with the op's values for kept keys, or hold every op while a
   gesture is open). (3) The engine's `SetParam` is queued before the
-  authority applies a bridge's move as its `param.set`; if that is
-  refused (seat permissions), or `perf_reset` drops values still due,
-  the engine keeps a value the state does not have (send the state's
-  value again).
+  authority applies a bridge's move as its `param.set`; if that fails
+  (the project was replaced between the queue and the show, so the path
+  is gone), or `perf_reset` drops values still due, the engine keeps a
+  value the state does not have (send the state's value again). There is
+  no per-seat permission check on `param.set`.
+- (2026-12-05, #74 review) jam knob moves on a bridge: `perf.event` with
+  `kind: param` always runs locally on a bridge and sets the project
+  through `set_param_by_hand` (`core/perf.rs`, `perf_param`); only the
+  queued event reaches the authority. With the link down the state
+  diverges, the reconnect snapshot overwrites it, and the queued move
+  may land on the authority up to 10 s late. Refuse it on a bridge that
+  is not following, or skip the local set until the link is up.
+- (2026-12-05, #74 review) jam knob moves: `perf_reset` is the only
+  place that clears `gestures` and `due`, and it runs only on joining or
+  leaving. A `project.load`/`project.new` on the authority mid-gesture
+  applies the moves still due to the new project as `param.set` (and
+  journals them), and stale gesture keys can hold back its first ops.
+  Clear `due`, `gestures` and `own` when the project is replaced.
+- (2026-12-05, #74 review) jam knob moves: the `Role::Bridge` arm under
+  `applying` in `perf_param` (`core/perf.rs`) and its doc comment say a
+  bridge records a gesture when another player's move is applied, but a
+  bridge's `perf_show` calls `set_param`, not `set_param_by_hand`, so
+  the arm is unreachable. Fix the comment or drop the arm.
+- (2026-12-05, #74 review) jam knob e2e: two checks in
+  `scripts/e2e-jam-knobs.sh` depend on machine speed: `len(between) >= 3`
+  (the watcher's CLI reads must see three intermediate values) and
+  `0 <= shown < 25` ms against a 10 ms tick taken under the core lock.
+  Loosen them, or read `last_param` and the journal instead of polling.
 - (2026-12-05, #73 review) jam held notes: a deferred note-off (a lost
   bridge's, a stale one's after a catch-up, or on leaving; scheduled
   `D` + 2 ms ahead so it follows a queued note-on) can cut another
