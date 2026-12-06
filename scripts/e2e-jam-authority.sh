@@ -22,6 +22,13 @@ check() { # check <description> <expected substring> <command...>
   if [[ "$got" == *"$want"* ]]; then pass=$((pass + 1)); echo "ok   $desc";
   else echo "FAIL $desc"; echo "  wanted: $want"; echo "  got: $got"; exit 1; fi
 }
+# The command's output once it has <expected> (polling up to 10 s): for
+# what is on its way, so no check reads inside a timing window.
+soon() { # soon <expected> <command...>
+  local want=$1; shift; local got
+  for _ in $(seq 100); do got=$("$@" 2>&1) || true; [[ "$got" == *"$want"* ]] && break; sleep 0.1; done
+  echo "$got"
+}
 field() { python3 -c "import json, sys; print(json.load(sys.stdin)['$1'])"; }
 
 s daemon start --no-audio --no-midi --listen 127.0.0.1:0
@@ -62,6 +69,6 @@ check "(the authority's own user still has theirs)" "param.set drums.clap.level"
 NOW=$("$BIN" --json jam | field seq)
 s project new
 check "a new project is an op that asks for a snapshot" "snapshot:" "$BIN" jam follow --epoch "$EPOCH" --since "$NOW"
-check "no bridges stay after their connection goes" "(no bridges)" "$BIN" peers
+check "no bridges stay after their connection goes" "(no bridges)" soon "(no bridges)" "$BIN" peers
 
 echo "all $pass checks passed"

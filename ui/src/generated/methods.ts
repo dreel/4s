@@ -89,6 +89,7 @@ import type { RenderParams } from "./RenderParams";
 import type { RenderResult } from "./RenderResult";
 import type { ReplicaFollowParams } from "./ReplicaFollowParams";
 import type { ReplicaFollowResult } from "./ReplicaFollowResult";
+import type { ReplicaHoldParams } from "./ReplicaHoldParams";
 import type { ReplicaInfo } from "./ReplicaInfo";
 import type { ReplicaJoinParams } from "./ReplicaJoinParams";
 import type { ReplicaPingParams } from "./ReplicaPingParams";
@@ -258,6 +259,7 @@ export interface Methods {
   "replica.join": { params: ReplicaJoinParams; result: ReplicaInfo };
   "replica.leave": { params: Empty; result: ReplicaInfo };
   "replica.resync": { params: Empty; result: ReplicaInfo };
+  "replica.hold": { params: ReplicaHoldParams; result: ReplicaInfo };
   "replica.follow": { params: ReplicaFollowParams; result: ReplicaFollowResult };
   "replica.submit": { params: ReplicaSubmitParams; result: ReplicaSubmitResult };
   "replica.ping": { params: ReplicaPingParams; result: Empty };
@@ -386,6 +388,7 @@ export const METHODS: MethodName[] = [
   "replica.join",
   "replica.leave",
   "replica.resync",
+  "replica.hold",
   "replica.follow",
   "replica.submit",
   "replica.ping",

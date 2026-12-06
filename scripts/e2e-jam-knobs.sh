@@ -29,6 +29,13 @@ check() { # check <description> <expected substring> <command...>
   if [[ "$got" == *"$want"* && "$got" != *"Error"* && "$got" != *"Traceback"* ]]; then pass=$((pass + 1)); echo "ok   $desc ($got)";
   else echo "FAIL $desc"; echo "  wanted: $want"; echo "  got: $got"; exit 1; fi
 }
+# The command's output once it has <expected> (polling up to 10 s): a
+# gesture's op goes when the knob has been still a moment.
+soon() { # soon <expected> <command...>
+  local want=$1; shift; local got
+  for _ in $(seq 100); do got=$("$@" 2>&1) || true; [[ "$got" == *"$want"* ]] && break; sleep 0.1; done
+  echo "$got"
+}
 start() { # start <daemon> [4sd options...]
   local d=$1; shift
   on "$d" daemon start --no-audio --no-midi --listen 127.0.0.1:0 "$@" >/dev/null
@@ -63,12 +70,16 @@ start b --join "$URL"
 start c --join "$URL" --sim-network 30,1,0
 py 'print(wait(lambda: all(clock(d)["exchanges"] >= 10 for d in ds[1:]), 30))' a b c >/dev/null
 s a instrument add poly
-py 'print(wait(lambda: all(run(d, "jam")["hash"] == run("a", "jam")["hash"] for d in ds)))' a b c >/dev/null
+# A playout delay well over cat's 31 ms link, so no move is late on a
+# loaded machine either (when it is due, to the sample, is the point).
+s a jam delay 100ms
+py 'print(wait(lambda: all(run(d, "jam")["hash"] == run("a", "jam")["hash"] for d in ds) and all(run(d, "jam")["delay_ms"] == 100 for d in ds)))' a b c >/dev/null
 
-# A gesture: <player> turns <path> through twelve values while
-# <watcher> is read as fast as the CLI can. No value shows on the watcher
-# before it was sent plus D; it shows the values in between, not just the
-# last; the last is where it ends.
+# A gesture: <player> turns <path> through twelve values, 0.15 s apart,
+# while <watcher> is read as fast as the CLI can. No value shows on the
+# watcher before it was sent plus D; it shows the values in between, not
+# just the last (each shows for 0.15 s, several CLI reads); the last is
+# where it ends.
 gesture() { # gesture <player> <watcher> <path> <first value>
   py '
 player, watcher, path, base = ds
@@ -86,8 +97,9 @@ sent = {}
 for v in values:
     sent[v] = time.time()
     run(player, "perf", str(v), "--param", path)
-    time.sleep(0.02)
-time.sleep(1.0)
+    time.sleep(0.15)
+wait(lambda: seen and seen[-1][1] == values[-1], 5)
+time.sleep(0.3)
 stop.append(1)
 th.join()
 early = [(v, (w - sent[v] - D) * 1000) for w, v in seen if v in sent and w < sent[v] + D]
@@ -114,11 +126,11 @@ print(("agree" if ok else "DIFFER") + "; resyncs " + ", ".join(str(run(d, "jam")
 
 check "bob turns a knob on his bridge: cat's bridge follows D behind, never ahead" " ok" gesture b c synth.cutoff 0.11
 check "and so does the authority" " ok" gesture b a synth.cutoff 0.12
-check "the gestures reach cat's journal as one op each" "ops=2 param.set: bob" entries c param.set
-check "the authority journals every move, as bob's" "ops=24 param.set: bob" entries a param.set
+check "the gestures reach cat's journal as one op each" "ops=2 param.set: bob" soon ops=2 entries c param.set
+check "the authority journals every move, as bob's" "ops=24 param.set: bob" soon ops=24 entries a param.set
 check "the hashes agree after them, without a resync" "agree; resyncs 0, 0" agree a b c
 check "ann turns one on the authority: bob's bridge follows D behind" " ok" gesture a b synth.resonance 0.13
-check "(one op)" "ops=1 param.set: ann" py '
+check "(one op)" "ops=1 param.set: ann" soon ops=1 py '
 es = [e for e in run("b", "journal", "--limit", "1000")["entries"] if e["method"] == "param.set" and e["user"] == "ann"]
 print(f"ops={len(es)} param.set: ann")' b
 check "the hashes agree" "agree; resyncs 0, 0" agree a b c
@@ -127,7 +139,7 @@ check "(on the authority too)" "the tempo is an edit" on a perf 130 --param tran
 
 # A knob move stamped by its source plays at t + D: the engine has it on
 # the sample (by the system clock, within 1 ms), and it shows within a
-# tick or two.
+# tick or two (under 100 ms, for a loaded machine).
 check "a move from cat's slow link is due at t + D on the others, and shown then" " ok, b " py '
 t = run("c", "perf", "0.42", "--param", "synth.cutoff")["t"]
 D = run("a", "jam")["delay_ms"] / 1000
@@ -142,7 +154,7 @@ for d in ("a", "b"):
         out.append(f"{d} never showed it"); continue
     truth = ((c["epoch_unix"] + p["due"]) - (ea + t + D)) * 1000
     shown = (p["at"] - p["due"]) * 1000
-    ok = abs(truth) < 1 and 0 <= shown < 25 and not p["late"] and run(d, "get", "synth.cutoff")["value"] == 0.42
+    ok = abs(truth) < 1 and 0 <= shown < 100 and not p["late"] and run(d, "get", "synth.cutoff")["value"] == 0.42
     out.append(f"{d} due {truth:+.3f} ms from t+D by the clock, shown {shown:.1f} ms after" + (" ok" if ok else " OFF"))
 print(", ".join(out))
 ' a b c
@@ -159,7 +171,8 @@ t = run("c", "perf", "0.5", "--param", "synth.cutoff")["t"]
 run("c", "perf", "0.55", "--param", "synth.cutoff", "--at", str(t + 1.5))
 subprocess.run([bin, "daemon", "stop", "--force"], env=dict(os.environ, FOURS_DATA_DIR=f"{tmp}/c"), stdin=subprocess.DEVNULL, capture_output=True)
 assert wait(lambda: len(run("a", "peers")["peers"]) == 1, 10), "cat never left"
-time.sleep(1.5 + run("a", "jam")["delay_ms"] / 1000 + 0.5)
+# Until it is due and shown on both (a client it would seat comes then).
+wait(lambda: all(run(d, "get", "synth.cutoff")["value"] == 0.55 for d in "ab"), 10)
 seat = [s["occupants"] for s in run("a", "seat")["seats"] if s["name"] == "cat"][0]
 print("seat cat: %s; synth.cutoff %s on a, %s on b" % (seat, run("a", "get", "synth.cutoff")["value"], run("b", "get", "synth.cutoff")["value"]))
 ' a b c

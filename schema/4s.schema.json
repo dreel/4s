@@ -88,7 +88,8 @@
     "seat.follow_knobs",
     "project.save",
     "project.list",
-    "engine.status"
+    "engine.status",
+    "replica.hold"
   ],
   "event": {
     "$defs": {
@@ -3409,7 +3410,7 @@
     "type": "object"
   },
   "project_format_version": 8,
-  "protocol_version": 16,
+  "protocol_version": 17,
   "read_only_methods": [
     "session.hello",
     "state.get",
@@ -3449,6 +3450,7 @@
     "replica.join",
     "replica.leave",
     "replica.resync",
+    "replica.hold",
     "replica.follow",
     "replica.submit",
     "replica.ping",
@@ -5963,6 +5965,18 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "ReplicaHoldParams": {
+        "properties": {
+          "on": {
+            "description": "Hold (true) or release (false).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on"
+        ],
         "type": "object"
       },
       "ReplicaJoinParams": {
@@ -8999,6 +9013,23 @@
           },
           "params": {
             "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Testing, on a bridge started with `--sim-network`: hold every\nmessage its link sends or receives (`on`), or release them, in\norder. Local clients only.",
+        "properties": {
+          "method": {
+            "const": "replica.hold",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/ReplicaHoldParams"
           }
         },
         "required": [

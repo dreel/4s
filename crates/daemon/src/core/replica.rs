@@ -189,6 +189,7 @@ pub fn connection_level(m: Method) -> bool {
             | ReplicaJoin
             | ReplicaLeave
             | ReplicaResync
+            | ReplicaHold
             | ReplicaFollow
             | ReplicaSubmit
             | ReplicaPing
@@ -242,6 +243,7 @@ impl Core {
             peers: 0,
             error: None,
             delay_ms: self.timing.delay * 1000.0,
+            held: false,
         }
     }
 

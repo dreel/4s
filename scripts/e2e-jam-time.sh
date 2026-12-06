@@ -26,6 +26,13 @@ check() { # check <description> <expected substring> <command...>
   if [[ "$got" == *"$want"* ]]; then pass=$((pass + 1)); echo "ok   $desc ($got)";
   else echo "FAIL $desc"; echo "  wanted: $want"; echo "  got: $got"; exit 1; fi
 }
+# The command's output once it has <expected> (polling up to 10 s): for
+# what is on its way, so no check reads inside a timing window.
+soon() { # soon <expected> <command...>
+  local want=$1; shift; local got
+  for _ in $(seq 100); do got=$("$@" 2>&1) || true; [[ "$got" == *"$want"* ]] && break; sleep 0.1; done
+  echo "$got"
+}
 start() { # start <daemon> [4sd options...]
   local d=$1; shift
   on "$d" daemon start --no-audio --no-midi --listen 127.0.0.1:0 "$@" >/dev/null
@@ -108,13 +115,12 @@ check "each bridge estimates the authority's clock within 1 ms" "b " offset_erro
 check "(both of them, the slow link too)" "ok, c" offset_errors a b c
 s a device add lfo
 s a set lfo.1.sync 0
-sleep 0.5 # the engine reports the LFO's anchor
-check "a snapshot carries the beat clock and free LFO phases" "1 free lfo anchor" on a jam follow
+# (Once the engine has reported the LFO's anchor.)
+check "a snapshot carries the beat clock and free LFO phases" "1 free lfo anchor" soon "1 free lfo anchor" on a jam follow
 check "the playout delay defaults to 40 ms" "delay 40 ms" on b jam delay
 s b jam delay 60ms
 check "a bridge sets it on the authority" "delay 60 ms" on a jam delay
-sleep 0.5 # c's link is slow
-check "and every bridge has it" "delay 60 ms" on c jam delay
+check "and every bridge has it" "delay 60 ms" soon "delay 60 ms" on c jam delay
 
 s b play
 check "play starts on the same sample everywhere" "same within" same_start a b c
@@ -148,6 +154,9 @@ late = ", ".join("%s %d" % (d, cs[d]["late_changes"]) for d in ds[1:])
 print(("together" if spread < 1 else "apart") + f" within {spread:.3f} ms", {d: round((z[d] - z["a"]) * 1000, 3) for d in ds}, f"(late changes: {late})")
 ' "$@"
 }
+# A playout delay well over the slow link's 31 ms, so the locate reaches
+# c in time on a loaded machine too (that it lands together is the point).
+s a jam delay 250ms
 s a locate 3
 sleep 2.5
 check "a locate while playing lands on the same bar line everywhere" "together" song_zero a b c
@@ -159,9 +168,18 @@ print("jumps %d, late %d" % (c["relocations"], c["late_changes"]))' c
 # that comes first must not be overtaken by it.
 s c daemon stop --force
 s a tempo 40 # a bar is 6 s
-sleep 2
+sleep 2.5 # (a tempo change lands on the next bar line, 1.8 s at 133)
+# c joins just after one of the authority's bar lines, so its queued
+# start, on the next one, is 6 s away: the stop comes well before it.
+py '
+def phase():
+    c = clock("a")
+    return (c["now"] - c["song_zero"]) % 6.0 if c["song_zero"] is not None else 9
+wait(lambda: phase() < 0.3, 10)' a
 start c --join "$URL" --sim-network 30,1,0
 py 'wait(lambda: run("c", "state")["transport"]["playing"], 15)' c
+check "(c joined with its start queued, not yet started)" "queued" py '
+print("queued" if clock("c")["started"] is None else "ALREADY STARTED: %s" % clock("c"))' c
 s a stop
 sleep 7
 check "a stop before a joining bridge's queued start keeps it stopped" "engine stopped" py '

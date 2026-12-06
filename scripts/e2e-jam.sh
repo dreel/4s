@@ -28,6 +28,13 @@ check() { # check <description> <expected substring> <command...>
   if [[ "$got" == *"$want"* ]]; then pass=$((pass + 1)); echo "ok   $desc";
   else echo "FAIL $desc"; echo "  wanted: $want"; echo "  got: $got"; exit 1; fi
 }
+# The command's output once it has <expected> (polling up to 10 s): for
+# what is on its way, so no check reads inside a timing window.
+soon() { # soon <expected> <command...>
+  local want=$1; shift; local got
+  for _ in $(seq 100); do got=$("$@" 2>&1) || true; [[ "$got" == *"$want"* ]] && break; sleep 0.1; done
+  echo "$got"
+}
 start() { # start <daemon> [4sd options...]
   local d=$1; shift
   on "$d" daemon start --no-audio --no-midi --listen 127.0.0.1:0 "$@" >/dev/null
@@ -75,7 +82,7 @@ start b --join "$URL"
 # c has a project of its own first.
 start c
 s c pattern set kick "x-x-x-x-x-x-x-x-"
-check "a bridge joins at start (4sd --join)" "bridge of $URL (connected)" on b jam
+check "a bridge joins at start (4sd --join)" "bridge of $URL (connected)" soon connected on b jam
 check "joining refuses unsaved changes" "unsaved changes" on c jam join "$URL"
 s c jam join "$URL" --force
 check "and replaces them with the authority's project" "agree at seq" agree a b c
@@ -87,7 +94,7 @@ s a pattern set kick "x---x---x---x---"
 s b instrument add tb303 --id bass
 s c clip set bass "0:C2:12 24:D#2:12 48:G2:6"
 s c set bass.cutoff 0.4
-check "an edit on one bridge is on the other when it is answered" "bass.cutoff = 0.4" on b get bass.cutoff
+check "an edit on one bridge reaches the other" "bass.cutoff = 0.4" soon 0.4 on b get bass.cutoff
 # Concurrent: the same keys from both bridges, and different ones.
 for i in 1 2 3 4 5 6; do
   s b set bass.cutoff "0.$i" & s c set bass.cutoff "0.$((9 - i))" &
@@ -103,9 +110,9 @@ check "a bridge's edit is journaled on the authority as its user and client" "bo
 s b set drums.kick.decay 0.25
 s c set drums.snare.tone 0.9
 s b undo
+check "the authority's state is the bridges' too" "agree at seq" agree a b c
 check "a bridge's undo takes back its user's step everywhere" "drums.kick.decay = 0.5" on c get drums.kick.decay
 check "and leaves the other user's" "drums.snare.tone = 0.9" on b get drums.snare.tone
-check "the authority's state is the bridges' too" "agree at seq" agree a b c
 
 # A bridge that reconnects asks for the ops since its last; a request sent
 # again (its answer lost) runs once.
@@ -141,7 +148,8 @@ drops = open('$TMP/c/logs/4sd.log').read().count('simulated loss')
 s = json.loads(subprocess.check_output(['$BIN', '--json', 'jam'], env=dict(os.environ, FOURS_DATA_DIR='$TMP/c')))
 print(f'{drops} drops, resyncs {s[\"resyncs\"]}')"
 check "and renders match" "identical" renders_match a b c
-check "a resync takes a fresh snapshot" "resyncs 1" sh -c "FOURS_DATA_DIR=$TMP/b $BIN jam resync >/dev/null; sleep 1; FOURS_DATA_DIR=$TMP/b $BIN jam"
+s b jam resync
+check "a resync takes a fresh snapshot" "resyncs 1" soon "resyncs 1" on b jam
 check "and the bridges still agree" "agree at seq" agree a b c
 
 # A bridge refuses what it cannot do yet.

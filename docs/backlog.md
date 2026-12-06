@@ -256,6 +256,13 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   edit answered while the authority holds its op back for a knob gesture
   settles at the answer's (older) seq and can show the old value until
   the gesture's op arrives.
+- (2026-12-06, #75/#76 CI) jam e2e timing: the jam scripts as they are
+  on #71-#74's own branches still read inside timing windows (fixed from
+  #75 up: `4s jam hold`, polling, wider playout delays); a CI run of one
+  of those branches alone can flake until the stack merges. The clock
+  checks in `e2e-jam-time.sh` (within 1 ms) and the sample-exact `t + D`
+  checks measure real time by design: a very loaded runner can still
+  fail them.
 - (2026-12-06, #75 CI) jam optimistic edits: an edit that changes
   nothing here (a step set to what it already is) holds no key, so an op
   from someone else for that key that the authority orders before it

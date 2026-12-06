@@ -94,7 +94,17 @@ links: a bridge's own edit reads back and renders before the authority
 has it, a toggle goes up as a set, a structural edit waits a round trip,
 two bridges setting one step end in the authority's order with no
 flicker on the winner, a refused edit rolls back (journaled), and the
-hashes and renders agree at the end. MIDI driver timestamps
+hashes and renders agree at the end.
+
+No jam check reads inside a timing window: a CI runner is slow and
+uneven, and a check that needs an edit still in flight (or another's op
+not yet arrived) holds the bridge's link while it looks (`4s jam hold`,
+then `4s jam hold --off`: the simulated network delivers nothing either
+way meanwhile, then all of it in order), and one that needs something to
+have arrived polls until it has (`soon`, `until`, `wait` in the scripts).
+Real-time margins are set wide where timing is not what is checked (the
+playout delay is 100 ms in the perf and knob scripts, and 250 ms for the
+locate in the time script). MIDI driver timestamps
 (`DriverClock`) are covered by a unit test only (`midi::tests`): no
 harness drives real MIDI ports.
 

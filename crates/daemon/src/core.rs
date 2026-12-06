@@ -2834,6 +2834,7 @@ impl Core {
             | Request::ReplicaJoin(_)
             | Request::ReplicaLeave(_)
             | Request::ReplicaResync(_)
+            | Request::ReplicaHold(_)
             | Request::ReplicaFollow(_)
             | Request::ReplicaSubmit(_)
             | Request::ReplicaPing(_)
