@@ -640,6 +640,9 @@ impl Session<'_> {
             role: Some(Role::Bridge),
         };
         ob.call("session.hello", serde_json::to_value(hello).unwrap(), Pending::Hello);
+        // The authority may be another process now (restarted at the same
+        // address), with another clock: the estimate starts afresh.
+        self.core.lock().unwrap().clock_new_link();
         // The follow goes after the first few clock exchanges, so a
         // snapshot can be placed on the authority's clock.
         ob.clock();
