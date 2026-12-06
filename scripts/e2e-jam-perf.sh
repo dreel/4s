@@ -83,12 +83,12 @@ for d in others:
     truth = ((c["epoch_unix"] + p["at"]) - (ea + t + delay)) * 1000
     ok = samples == 0 and abs(truth) < 1 and not p["late"]
     out.append(f"{d} at t+D {samples:+d} samples, {truth:+.3f} ms by the clock" + (" ok" if ok else " OFF"))
-print(", ".join(out))
+print(("all ok: " if all(o.endswith(" ok") for o in out) else "OFF: ") + ", ".join(out))
 ' "$@"
 }
-check "bob's note plays on the authority and on cat's bridge at t + D" " ok, c " on_time b C4 a c
-check "cat's note, from the slow link, plays on time for the others" " ok, b " on_time c G4 a b
-check "the authority's own note too" " ok, c " on_time a C5 b c
+check "bob's note plays on the authority and on cat's bridge at t + D" "all ok" on_time b C4 a c
+check "cat's note, from the slow link, plays on time for the others" "all ok" on_time c G4 a b
+check "the authority's own note too" "all ok" on_time a C5 b c
 ERR_OK=1 check "a stamp far from now is refused" "within 10 s of now" on a perf C3 --at 1000000
 check "nobody's notes were late" "none late" py '
 wait(lambda: all(p["events"] >= 6 for p in run("a", "peers")["peers"]), 5)
@@ -168,18 +168,24 @@ WAIT_NONE=1 check "(and ends there)" "held: none" held a
 start c --join "$URL" --sim-network 30,20,0
 py 'print(wait(lambda: all(clock(d)["exchanges"] >= 8 for d in ds), 30))' b c >/dev/null
 for i in $(seq 1 30); do s a perf C4 --instrument synth; s a perf C4 --off --instrument synth; done
-check "under heavy jitter, some notes reach cat's bridge late" "late" py '
+check "under heavy jitter, some notes reach cat's bridge late (and none bob's)" "cat late, bob on time" py '
 wait(lambda: clock("c")["perf_events"] >= 60, 10)
 c = clock("c"); b = clock("b")
-print("cat played %d, late %d" % (c["perf_events"], c["perf_late"]) + (" (late)" if c["perf_late"] > 0 else "") + "; bob played %d, late %d" % (b["perf_events"], b["perf_late"]) + ("" if b["perf_late"] == 0 else " BOB LATE"))
+ok = c["perf_late"] > 0 and b["perf_late"] == 0
+print(("cat late, bob on time: " if ok else "WRONG: ") + "cat played %d, late %d; bob played %d, late %d" % (c["perf_events"], c["perf_late"], b["perf_events"], b["perf_late"]))
 ' b c
-check "the authority's peers show cat's late rate, and bob's is 0" "bob  rtt" py '
+check "the authority's peers show cat's late rate, and bob's is 0" "cat late, bob 0" py '
 wait(lambda: all(p["events"] >= 60 for p in run("a", "peers")["peers"]), 10)
 ps = {p["user"]: p for p in run("a", "peers")["peers"]}
 ok = ps["cat"]["late"] > 0 and ps["bob"]["late"] == 0
-print(("" if ok else "WRONG ") + "  ".join("%s  rtt late %d/%d" % (u, p["late"], p["events"]) for u, p in sorted(ps.items())))
+print(("cat late, bob 0: " if ok else "WRONG: ") + "  ".join("%s late %d/%d" % (u, p["late"], p["events"]) for u, p in sorted(ps.items())))
 ' a
-check "(as \`4s peers\` prints it)" "late 0.0% (0/" on a peers
+peers_late() { # bob's line shows no late events, cat's some
+  local out bob cat; out=$(on a peers)
+  bob=$(grep "user bob " <<<"$out" || true); cat=$(grep "user cat " <<<"$out" || true)
+  if [[ $bob == *"late 0.0% (0/"* && $cat == *" late "* && $cat != *"late 0.0%"* && $cat != *"late -"* ]]; then echo "bob 0.0%, cat late"; else echo "WRONG: $out"; fi
+}
+check "(as \`4s peers\` prints it)" "bob 0.0%, cat late" peers_late
 
 # A recorded take: bob plays notes on his bridge while the authority
 # records; the take is the same, tick for tick, as the same notes played
