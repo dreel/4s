@@ -373,10 +373,17 @@ async fn bridge_preview_commit(
     let sent = daemon.jam.forward(request, client, origin, user, seat).await;
     let mut c = core.lock().unwrap();
     match sent {
+        // Sent. A new project meanwhile may have ended the preview already.
+        Ok(_) if !c.previewing() => Ok(serde_json::to_value(c.preview_info()).unwrap()),
         Ok(_) => c.preview_end(origin).map(|i| serde_json::to_value(i).unwrap()),
         Err(e) => {
             let _ = c.preview_sending(false);
-            // A dropped link or a timeout may come after it went in.
+            // A dropped link or a timeout (not the authority's refusal) may
+            // come after it went in.
+            let link = e.message.contains("did not answer") || e.message.contains("left the jam");
+            if !link {
+                return Err(e);
+            }
             Err(RpcError { message: format!("{} (the send may still have reached the authority: check the jam before sending again)", e.message), ..e })
         }
     }

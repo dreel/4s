@@ -2060,8 +2060,10 @@ impl Method {
             // it (the assistant refuses `replica.*`).
             | ReplicaStatus | ReplicaJoin | ReplicaLeave | ReplicaResync | ReplicaHold | ReplicaFollow | ReplicaSubmit
             | ReplicaPing | SessionPeers
-            // This daemon's own mode, not project state (a send is
-            // journaled as the `preview.apply` it becomes).
+            // This daemon's own mode, not project state: not journaled
+            // themselves (a send is journaled as the `preview.apply` it
+            // becomes), which is all read-only means here. The assistant
+            // refuses all but `preview.status` by name (schema.cjs).
             | PreviewBegin | PreviewStatus | PreviewCommit | PreviewCancel
             | ClockPing | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop | BlobGet => true,
             ParamSet | TransportPlay | TransportStop | TransportRecord | TransportLocate | ClipNew
