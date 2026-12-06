@@ -23,5 +23,6 @@ echo "== determinism e2e"; scripts/e2e-determinism.sh
 echo "== jam authority e2e"; scripts/e2e-jam-authority.sh
 echo "== jam e2e"; scripts/e2e-jam.sh
 echo "== jam time e2e"; scripts/e2e-jam-time.sh
+echo "== jam perf e2e"; scripts/e2e-jam-perf.sh
 echo "== electron e2e"; (cd ui && npm run -s test:e2e)
 echo "all checks passed"

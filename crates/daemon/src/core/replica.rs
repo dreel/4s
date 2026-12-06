@@ -184,7 +184,7 @@ impl Core {
         // building the doc, which matters for a stream of notes. Notes a
         // take records reach clips when the take is written, as an entry
         // of its own.
-        if matches!(entry.method.as_str(), "voice.note_on" | "voice.note_off" | "voice.trigger") {
+        if matches!(entry.method.as_str(), "voice.note_on" | "voice.note_off" | "voice.trigger" | "perf.event") {
             return;
         }
         let fresh = matches!(entry.method.as_str(), "project.new" | "project.load" | "project.import") && entry.error.is_none();
@@ -217,7 +217,7 @@ impl Core {
     /// `replica.follow`: a snapshot, or the ops since the bridge's last.
     /// Taken under the lock with the subscription, so nothing falls
     /// between them.
-    pub fn replica_follow(&mut self, p: &ReplicaFollowParams, peers: Vec<Peer>) -> Result<ReplicaFollowResult, RpcError> {
+    pub fn replica_follow(&mut self, p: &ReplicaFollowParams, peers: Vec<Peer>, follower: u64) -> Result<ReplicaFollowResult, RpcError> {
         if self.replica.role != Role::Authority {
             return Err(RpcError::failed("this daemon is a bridge: follow its authority instead"));
         }
@@ -246,7 +246,8 @@ impl Core {
                 hash_of(&now),
             ),
         };
-        Ok(ReplicaFollowResult { epoch, seq: self.replica.seq, hash, snapshot, ops: ops.unwrap_or_default() })
+        let held = self.held_notes(Some(follower));
+        Ok(ReplicaFollowResult { epoch, seq: self.replica.seq, hash, snapshot, ops: ops.unwrap_or_default(), held, events: self.seq })
     }
 
     /// Start sending ops (the first follow or bridged request).
@@ -382,6 +383,7 @@ impl Core {
             return Err(RpcError::failed("a take is recording: stop it first"));
         }
         self.clock_reset();
+        self.perf_reset();
         let r = &mut self.replica;
         r.role = Role::Bridge;
         r.seq = 0;
@@ -400,6 +402,8 @@ impl Core {
     /// its own.
     pub fn replica_become_authority(&mut self) {
         self.clock_reset();
+        self.set_perf_up(None);
+        self.perf_reset();
         let r = &mut self.replica;
         r.role = Role::Authority;
         r.epoch = new_epoch();
@@ -437,7 +441,7 @@ impl Core {
             HistoryGet | SeatList => Route::Forward,
             m if m.read_only() => Route::Local,
             // Performance (phase 3), this machine's MIDI, and a copy saved here.
-            VoiceTrigger | VoiceNoteOn | VoiceNoteOff | MidiConnect | MidiDisconnect | MidiRename | MidiSetSeat
+            VoiceTrigger | VoiceNoteOn | VoiceNoteOff | PerfEvent | MidiConnect | MidiDisconnect | MidiRename | MidiSetSeat
             | ControllerSetMode | ProjectSave => Route::Local,
             ProjectLoad => Route::Refuse(
                 "this daemon is a bridge: it plays the authority's project (load it there, or `4s jam leave` first)".into(),
@@ -464,7 +468,7 @@ impl Core {
         if self.replica.role != Role::Bridge {
             return true;
         }
-        match r.snapshot {
+        let caught = match r.snapshot {
             Some(snap) => {
                 self.replica_load(snap, r.seq, &r.hash, origin);
                 self.replica.followed = Some(r.epoch);
@@ -476,10 +480,17 @@ impl Core {
                 }
                 r.ops.iter().all(|op| self.replica_apply(op, origin))
             }
+        };
+        if caught {
+            self.perf_hold_exactly(r.held);
         }
+        caught
     }
 
     fn replica_load(&mut self, snap: ReplicaSnapshot, seq: u64, hash: &str, origin: &str) {
+        // Keys down here stay down (the follow result says what to hold
+        // for the others).
+        let local = self.local_held();
         match self.apply_project_file(&snap.project, origin) {
             Ok(warnings) => {
                 for w in warnings {
@@ -498,6 +509,7 @@ impl Core {
             self.timing.delay = c.delay_ms / 1000.0;
         }
         self.bridge_snapshot_clock(snap.clock, snap.playing, relocated, origin);
+        self.hold_again(local);
         for u in self.history.clear() {
             self.emit_history(&u, origin);
         }

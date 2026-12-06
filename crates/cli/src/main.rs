@@ -192,6 +192,29 @@ enum Cmd {
         #[arg(long)]
         velocity: Option<f32>,
     },
+    /// Play a live performance event (RFC 0014): a note on (or with
+    /// `--off`, off), stamped `--at` on the authority's session clock
+    /// (default: now). It plays here at once and, in a jam, on the others
+    /// at the stamp plus the playout delay; a take records it at the stamp.
+    /// Notes belong to (user, `--device`): a later `4s perf C3 --off` from
+    /// the same user ends one.
+    Perf {
+        note: String,
+        #[arg(long)]
+        off: bool,
+        /// Seconds on the authority's session clock (`4s clock`).
+        #[arg(long)]
+        at: Option<f64>,
+        /// Instrument (default: your seat's focus).
+        #[arg(long)]
+        instrument: Option<String>,
+        /// 0..1 (default 1).
+        #[arg(long)]
+        velocity: Option<f32>,
+        /// The device it comes from (default: cli).
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// Add, remove, and list instruments.
     Instrument {
         #[command(subcommand)]
@@ -262,7 +285,8 @@ enum Cmd {
         /// Only these event types (repeatable), e.g. --type param_changed.
         #[arg(long = "type")]
         types: Vec<String>,
-        /// Exit after this many events.
+        /// Exit after this many events. Prints `watching` on stderr once
+        /// subscribed.
         #[arg(long)]
         count: Option<usize>,
     },
@@ -1633,6 +1657,17 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
                 Request::VoiceNoteOff(NoteParams { instrument: instrument.clone(), note, velocity: None }),
             ]
         }
+        Cmd::Perf { note, off, at, instrument, velocity, device } => {
+            let note = parse_note(note).map_err(|e| anyhow!(e))?;
+            vec![Request::PerfEvent(PerfEvent {
+                t: *at,
+                user: None,
+                seat: None,
+                device: device.clone(),
+                kind: if *off { PerfKind::NoteOff } else { PerfKind::NoteOn },
+                data: PerfData { instrument: instrument.clone(), note: Some(note), velocity: *velocity },
+            })]
+        }
         Cmd::Instrument { cmd } => match cmd {
             InstrumentCmd::Types => vec![Request::InstrumentTypes(e)],
             InstrumentCmd::List => vec![Request::InstrumentList(e)],
@@ -2660,6 +2695,26 @@ fn print_clock(c: &ClockInfo) {
             None => println!("started at {s:.4} s"),
         }
     }
+    if c.perf_events > 0 {
+        println!("others' events {}  late {} ({})", c.perf_events, c.perf_late, late_rate(c.perf_events, c.perf_late));
+    }
+    for h in &c.held {
+        println!("held: {} for {}/{} on {}", note_name(h.note), h.user, h.device, h.instrument);
+    }
+    if let Some(p) = c.last_perf {
+        let tag = if p.late { "late" } else { "on time" };
+        println!(
+            "last played at {:.6} s, due {:.6} s ({:+.3} ms), {tag}; stamped {:.6} s",
+            p.at,
+            p.due,
+            (p.at - p.due) * 1000.0,
+            p.t
+        );
+    }
+}
+
+fn late_rate(events: u64, late: u64) -> String {
+    if events == 0 { "-".into() } else { format!("{:.1}%", late as f64 * 100.0 / events as f64) }
 }
 
 /// `40ms`, `40 ms`, `40`, or `0.04s`, in ms.
@@ -2782,6 +2837,10 @@ fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
             println!("{}: {}", n.instrument, format_notes(&n.steps, (n.length as usize).max(last_note)));
         }
         Cmd::Trigger { .. } | Cmd::Key { .. } | Cmd::Midi { cmd: MidiCmd::Send { .. } } => println!("ok"),
+        Cmd::Perf { .. } => {
+            let r: PerfEventResult = serde_json::from_value(last)?;
+            println!("played at {:.6} s", r.t);
+        }
         Cmd::Instrument { cmd: InstrumentCmd::Types } => {
             let r: InstrumentTypesResult = serde_json::from_value(last)?;
             for t in r.types {
@@ -2943,9 +3002,12 @@ fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
                 let rtt = p.rtt_ms.map(|r| format!("{r:.1} ms")).unwrap_or_else(|| "-".into());
                 let clients = if p.clients.is_empty() { "no clients yet".into() } else { p.clients.join(" ") };
                 println!(
-                    "{}  user {}  rtt {rtt}  for {:.0} s  {clients}",
+                    "{}  user {}  rtt {rtt}  late {} ({}/{})  for {:.0} s  {clients}",
                     p.name,
                     p.user.as_deref().unwrap_or("-"),
+                    late_rate(p.events, p.late),
+                    p.late,
+                    p.events,
                     p.connected
                 );
             }
@@ -3462,6 +3524,11 @@ async fn run(cli: Cli) -> Result<()> {
     };
     if let Some(count) = stream_count {
         client.call(&reqs[0]).await?;
+        // On stderr, once subscribed: a script that starts a watch in the
+        // background waits for this line before making the events.
+        if let Cmd::Watch { .. } = &cli.cmd {
+            eprintln!("watching");
+        }
         let mut seen = 0;
         loop {
             let e = client.next_event().await?;
@@ -3538,7 +3605,7 @@ mod tests {
             "metronome on", "render --record --input 0.5:C2",
             "midi models", "midi layout mpk --apply",
             "jam", "jam join ws://127.0.0.1:4440", "jam leave", "jam resync", "jam follow --since 3",
-            "jam submit op1 state.get", "jam ping", "peers", "clock", "jam delay 40ms",
+            "jam submit op1 state.get", "jam ping", "peers", "clock", "jam delay 40ms", "perf C3 --at 1.5",
         ];
         let mut covered: BTreeSet<&str> = commands.iter().flat_map(|c| methods_for(c)).collect();
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/fixtures/project-v2.json");

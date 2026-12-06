@@ -107,7 +107,7 @@ impl Core {
 
     /// Send a command for local session time `t` (now, if that has passed).
     /// False if the engine's queue was full (it went untimed).
-    fn send_at(&mut self, t: f64, cmd: Command) -> bool {
+    pub(super) fn send_at(&mut self, t: f64, cmd: Command) -> bool {
         let at = self.timing.clock.sample(t);
         match self.timing.timed.push(Timed { at, cmd }) {
             Ok(()) => true,
@@ -125,7 +125,7 @@ impl Core {
 
     /// The authority's session time minus this daemon's (0 on an
     /// authority; none on a bridge before its first exchange).
-    fn clock_offset(&self) -> Option<f64> {
+    pub(super) fn clock_offset(&self) -> Option<f64> {
         match self.replica.role {
             Role::Authority => Some(0.0),
             Role::Bridge => self.timing.sync.estimate(self.timing.clock.now(), self.timing.clock.shift()).map(|e| e.0),
@@ -388,7 +388,11 @@ impl Core {
         self.timing.sync.clear();
         self.timing.beat0 = None;
         self.timing.phase = None;
-        self.timing.last_at = 0.0;
+        // A transport change still queued in the engine stays the last
+        // one: a change after it must not overtake it.
+        if self.timing.last_at <= self.timing.clock.now() {
+            self.timing.last_at = 0.0;
+        }
         if self.timing.rate != 1.0 {
             self.timing.rate = 1.0;
             self.send(Command::Rate { rate: 1.0 });
@@ -414,6 +418,10 @@ impl Core {
             relocations: t.relocations,
             started: t.started,
             started_authority: t.started.zip(offset).map(|(s, o)| s + o),
+            perf_events: self.perf_counts().0,
+            perf_late: self.perf_counts().1,
+            last_perf: self.perf_last(),
+            held: self.held_notes(None),
             song_zero: t.song_zero.zip(offset).map(|(z, o)| z + o),
             late_changes: t.late_changes,
             shift: t.clock.shift(),

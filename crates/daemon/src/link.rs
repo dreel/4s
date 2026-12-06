@@ -71,6 +71,10 @@ struct PeerState {
     user: Option<String>,
     since: Instant,
     rtt_ms: Option<f64>,
+    /// Its performance events that reached the authority, and the late ones.
+    sent: (u64, u64),
+    /// Others' events it played, and the late ones, as it last reported.
+    received: (u64, u64),
 }
 
 /// A slow, unreliable network for testing a bridge (`4sd --sim-network`):
@@ -155,11 +159,15 @@ impl Jam {
                 return Err(RpcError::failed("already in a jam: `4s jam leave` first"));
             }
             c.replica_become_bridge(force)?;
+            // Live notes played here go up as they happen.
+            let (perf_tx, perf_rx) = mpsc::unbounded_channel();
+            c.set_perf_up(Some(perf_tx));
             drop(c);
             let (ctl, rx) = mpsc::unbounded_channel();
             let (confirmed_tx, confirmed) = watch::channel(0);
             let status = Arc::new(Mutex::new(LinkStatus::default()));
-            let task = tokio::spawn(run(core.clone(), url.clone(), token, rx, confirmed_tx, status.clone(), self.sim));
+            let task =
+                tokio::spawn(run(core.clone(), url.clone(), token, rx, perf_rx, confirmed_tx, status.clone(), self.sim));
             *link = Some(Link { url: url.clone(), ctl, confirmed, status, task });
         }
         tracing::info!("joining the jam at {url}");
@@ -291,12 +299,31 @@ impl Jam {
             user,
             since: Instant::now(),
             rtt_ms: None,
+            sent: (0, 0),
+            received: (0, 0),
         });
     }
 
-    pub fn peer_rtt(&self, conn: u64, rtt_ms: Option<f64>) {
+    /// A bridge's `replica.ping`.
+    pub fn peer_ping(&self, conn: u64, p: &ReplicaPingParams) {
+        if let Some(peer) = self.peers.lock().unwrap().get_mut(&conn) {
+            peer.rtt_ms = p.rtt_ms.or(peer.rtt_ms);
+            if let (Some(e), Some(l)) = (p.events, p.late) {
+                peer.received = (e, l);
+            }
+        }
+    }
+
+    /// Whether connection `conn` is a bridge following this authority.
+    pub fn is_peer(&self, conn: u64) -> bool {
+        self.peers.lock().unwrap().contains_key(&conn)
+    }
+
+    /// One of a bridge's performance events reached this authority.
+    pub fn peer_perf(&self, conn: u64, late: bool) {
         if let Some(p) = self.peers.lock().unwrap().get_mut(&conn) {
-            p.rtt_ms = rtt_ms.or(p.rtt_ms);
+            p.sent.0 += 1;
+            p.sent.1 += late as u64;
         }
     }
 
@@ -322,6 +349,8 @@ impl Jam {
                 clients: core.bridged_seats(&format!("bridge:{conn}/")),
                 rtt_ms: p.rtt_ms,
                 connected: p.since.elapsed().as_secs_f64(),
+                events: p.sent.0 + p.received.0,
+                late: p.sent.1 + p.received.1,
             })
             .collect()
     }
@@ -329,11 +358,13 @@ impl Jam {
 
 /// The link task: sessions with the authority, reconnecting with backoff
 /// until the bridge leaves (the control channel closes) or is aborted.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     core: Shared,
     url: String,
     token: Option<String>,
     mut ctl: mpsc::UnboundedReceiver<Ctl>,
+    mut perf: mpsc::UnboundedReceiver<crate::core::Up>,
     confirmed: watch::Sender<u64>,
     status: Arc<Mutex<LinkStatus>>,
     sim: Option<SimNet>,
@@ -343,7 +374,7 @@ async fn run(
     let mut backoff = Duration::from_millis(250);
     loop {
         let mut s = Session { core: &core, confirmed: &confirmed, status: &status, waiting: &mut waiting, sim, dice: &mut dice };
-        match s.run(&url, token.as_deref(), &mut ctl, &mut backoff).await {
+        match s.run(&url, token.as_deref(), &mut ctl, &mut perf, &mut backoff).await {
             Ok(()) => return,
             Err(e) => {
                 tracing::warn!("jam link to {url}: {e}; retrying in {:.1} s", backoff.as_secs_f64());
@@ -367,6 +398,10 @@ async fn run(
                     Some(Ctl::Resync) => core.lock().unwrap().replica_forget(),
                     Some(Ctl::Leave) => return,
                 },
+                // Played while down: too late for anyone else. (Note-offs
+                // too: the authority ended this bridge's players' notes
+                // when it saw the link go, `perf_peer_gone`.)
+                Some(_) = perf.recv() => {}
             }
             status.lock().unwrap().pending = waiting.len() as u32;
         }
@@ -381,6 +416,7 @@ enum Pending {
     Submit(String),
     Call(Reply<Value>),
     Ping(Instant),
+    Perf,
 }
 
 struct Session<'a> {
@@ -520,6 +556,7 @@ impl Session<'_> {
         url: &str,
         token: Option<&str>,
         ctl: &mut mpsc::UnboundedReceiver<Ctl>,
+        perf: &mut mpsc::UnboundedReceiver<crate::core::Up>,
         backoff: &mut Duration,
     ) -> Result<(), String> {
         let (ws, _) = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(url))
@@ -553,6 +590,11 @@ impl Session<'_> {
         let mut following = true;
         // Ops that arrive before the follow is answered wait for it.
         let mut early: Vec<ReplicaOp> = Vec::new();
+        let mut held_back: Vec<crate::core::Up> = Vec::new();
+        // Others' events that arrive before the follow is answered.
+        // (With each one's event seq: the follow's answer says up to which
+        // its held notes include them.)
+        let mut early_perf: Vec<(u64, PerfEvent)> = Vec::new();
         // Requests not yet answered go again: the authority runs an op once.
         for (p, _) in self.waiting.iter() {
             let op = p.op.clone();
@@ -631,9 +673,26 @@ impl Session<'_> {
                                     .map_err(|e| format!("follow: {}", e.message))
                                     .and_then(|r| serde_json::from_value(r).map_err(|e| format!("follow: {e}")))?;
                                 let mut c = self.core.lock().unwrap();
+                                let events = r.events;
                                 let caught = c.replica_caught_up(r, ORIGIN) && early.drain(..).all(|op| c.replica_apply(&op, ORIGIN));
                                 early.clear();
                                 following = !caught;
+                                if caught {
+                                    // Only those after the answer's held notes: an
+                                    // earlier one is in them (and its note-off may
+                                    // have been lost as the authority's forwarding
+                                    // started again).
+                                    for (seq, ev) in early_perf.drain(..) {
+                                        if seq > events {
+                                            c.perf_remote(ev, None);
+                                        }
+                                    }
+                                    for up in held_back.drain(..) {
+                                        if let Some(ev) = c.perf_stamped(up) {
+                                            ob.call("perf.event", serde_json::to_value(ev).unwrap(), Pending::Perf);
+                                        }
+                                    }
+                                }
                                 if !caught {
                                     c.replica_forget();
                                     let resume = c.replica_resume();
@@ -656,7 +715,7 @@ impl Session<'_> {
                                 let _ = reply.send(result);
                             }
                             Some(Pending::Ping(at)) => rtt = Some(at.elapsed().as_secs_f64() * 1000.0),
-                            None => {}
+                            Some(Pending::Perf) | None => {}
                         }
                     } else if v.get("method").and_then(Value::as_str) == Some(EVENT_NOTIFICATION) {
                         let event = &v["params"]["event"];
@@ -693,6 +752,17 @@ impl Session<'_> {
                                 }
                             }
                             // Missed events: catch up from the last op applied.
+                            // Another player's note: it plays here at t + D.
+                            // (While it catches up, after the follow answer:
+                            // the events can overtake it.)
+                            Some("perf_event") => {
+                                let Ok(ev) = serde_json::from_value::<PerfEvent>(event["event"].clone()) else { continue };
+                                if following {
+                                    early_perf.push((v["params"]["seq"].as_u64().unwrap_or(u64::MAX), ev));
+                                    continue;
+                                }
+                                self.core.lock().unwrap().perf_remote(ev, None);
+                            }
                             Some("lagged") if !following => {
                                 let resume = self.core.lock().unwrap().replica_resume();
                                 following = true;
@@ -732,8 +802,19 @@ impl Session<'_> {
                         ob.clock();
                     }
                 }
+                // Held back while it catches up (the authority takes a
+                // bridge's events once it follows), then sent in order.
+                Some(up) = perf.recv() => {
+                    if following {
+                        held_back.push(up);
+                    } else if let Some(ev) = self.core.lock().unwrap().perf_stamped(up) {
+                        ob.call("perf.event", serde_json::to_value(ev).unwrap(), Pending::Perf);
+                    }
+                }
                 _ = ping.tick() => {
-                    ob.call("replica.ping", json!({ "rtt_ms": rtt }), Pending::Ping(Instant::now()));
+                    let (events, late) = self.core.lock().unwrap().perf_counts();
+                    let p = ReplicaPingParams { rtt_ms: rtt, events: Some(events), late: Some(late) };
+                    ob.call("replica.ping", serde_json::to_value(p).unwrap(), Pending::Ping(Instant::now()));
                 }
             }
         }

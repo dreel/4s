@@ -23,4 +23,11 @@ rtt_ms: number | null,
 /**
  * Seconds since it followed.
  */
-connected: number, };
+connected: number, 
+/**
+ * Performance events that reached this bridge or came from it (its
+ * own, at the authority; the others', at the bridge, as of its last
+ * ping), and how many of them arrived after their playout time
+ * (`t + D`): the late rate is `late / events`.
+ */
+events: bigint, late: bigint, };

@@ -75,6 +75,8 @@ import type { PatternGetParams } from "./PatternGetParams";
 import type { PatternResult } from "./PatternResult";
 import type { PatternSetParams } from "./PatternSetParams";
 import type { PeersResult } from "./PeersResult";
+import type { PerfEvent } from "./PerfEvent";
+import type { PerfEventResult } from "./PerfEventResult";
 import type { ProjectImportParams } from "./ProjectImportParams";
 import type { ProjectInfo } from "./ProjectInfo";
 import type { ProjectListResult } from "./ProjectListResult";
@@ -262,6 +264,7 @@ export interface Methods {
   "session.peers": { params: Empty; result: PeersResult };
   "clock.ping": { params: ClockPingParams; result: ClockInfo };
   "jam.delay": { params: JamDelayParams; result: ReplicaInfo };
+  "perf.event": { params: PerfEvent; result: PerfEventResult };
 }
 
 export type MethodName = keyof Methods;
@@ -389,4 +392,5 @@ export const METHODS: MethodName[] = [
   "session.peers",
   "clock.ping",
   "jam.delay",
+  "perf.event",
 ];

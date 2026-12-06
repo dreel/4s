@@ -667,6 +667,54 @@ Clock and transport (`crates/daemon/src/clock.rs`,
   its engine through the clock estimate it has then (a few exchanges):
   the e2e allows 2 ms there, and 1 ms for the beat the PLL holds after.
 
+Performance (`crates/daemon/src/core/perf.rs`):
+
+- **`perf.event {t, user, seat, device, kind, data}`** (`4s perf C3
+  --at <t>`): `kind` is `note_on` or `note_off`, `data` the instrument,
+  note, and velocity. The daemon that gets it from a client is its
+  source: it plays it at once, as any note, and sends it on. Live MIDI is
+  the same, from every device and from `midi.input` (and the app's notes,
+  `voice.note_on`): what a key plays goes out as a `perf.event` stamped
+  with when it was played, on the authority's clock. A bridge sends its
+  players' events up its link; the authority sends its own, and each
+  bridge's on to the other bridges, as `perf_event` events (`replica.follow`
+  subscribes to them; a bridge never gets its own back).
+- **Playout.** Every other replica plays an event at `t + D` with timed
+  engine commands, so on the sample `t + D` falls on there. One that
+  arrives later than 2 ms before that plays at once and counts as late.
+  Each daemon counts the others' events it played and the late ones
+  (`4s clock`); a bridge reports its counts on `replica.ping`, and
+  `session.peers` (`4s peers`) shows each bridge's late rate: its events
+  that reached the authority late plus the others' that reached it late,
+  over both.
+- **Stamps.** A MIDI device's notes are stamped with the driver's
+  timestamp, put on the daemon's clock by the smallest lag seen between a
+  stamp and its callback (`midi.rs`, `DriverClock`). `Command::NoteFrom`
+  tells the engine when a note was played, and its `Feedback::Live`
+  places it there, so a take records each note where it was played: a
+  key hit while the daemon was busy, and a bridge's player's note on the
+  authority (which records; a bridge still refuses `transport.record`),
+  whether it played on time or late.
+- **Held notes** belong to (user, device): another replica holds a
+  player's note as `perf:<user>/<device>`, and that player's note-off
+  releases it. When the authority loses a bridge, it releases that
+  bridge's players' notes and sends their note-offs, stamped when it
+  noticed, to the other bridges. Every follow answer (a snapshot or ops)
+  carries the notes the authority holds for the other replicas' players
+  (`held`), and the bridge holds exactly those, ending any whose note-off
+  it missed while its link was down; its own players' keys stay down
+  through a snapshot. `4s clock` lists the notes a daemon holds for
+  players.
+- **Testing**: `scripts/e2e-jam-perf.sh` checks, against the system
+  clock on one machine, that a note from either bridge (one on a 30 ms
+  link) and from the authority plays at `t + D` on the others, on the
+  sample it was due, and within 1 ms by the clock; that a held note is
+  held everywhere, by a bridge that joins meanwhile too, until its
+  bridge is killed; that late events under jitter are counted and shown
+  in `4s peers`; and that a take recorded on the authority from a
+  bridge's notes is the same, tick for tick, as one played into a solo
+  daemon.
+
 ## Impact on the principles
 
 - **Agent-drivable / API parity**: every new method has a CLI command

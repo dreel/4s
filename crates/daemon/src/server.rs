@@ -98,6 +98,8 @@ struct Conn {
     seat: Option<String>,
     /// On a bridge: it sent requests to the authority (which seated it there).
     forwarded: bool,
+    /// It said hello as a bridge (a peer once it follows).
+    bridge: bool,
 }
 
 async fn handle_connection(
@@ -135,6 +137,7 @@ async fn handle_connection(
             subscription: None,
             seat: None,
             forwarded: false,
+            bridge: false,
         };
     while let Some(msg) = source.next().await {
         match msg {
@@ -169,6 +172,8 @@ async fn handle_connection(
         // A bridge that went: its clients leave too.
         if daemon.jam.peer_gone(conn.id) {
             tracing::info!("bridge {} left the jam", conn.name);
+            // Its players' keys are up now, everywhere.
+            c.perf_peer_gone(conn.id);
         }
         for b in c.bridged_clients(&format!("bridge:{}/", conn.id)) {
             c.bridged_gone(&b);
@@ -271,9 +276,20 @@ async fn handle_text(
             Ok(serde_json::to_value(core.lock().unwrap().clock_info(p.sent, now)).unwrap())
         }
         Request::ReplicaPing(p) => {
-            daemon.jam.peer_rtt(conn.id, p.rtt_ms);
+            daemon.jam.peer_ping(conn.id, &p);
             Ok(json!({}))
         }
+        // A bridge's player: play it at t + D and pass it on to the others.
+        Request::PerfEvent(p) if daemon.jam.is_peer(conn.id) => {
+            let t = p.t;
+            if let Some(late) = core.lock().unwrap().perf_remote(p, Some(conn.id)) {
+                daemon.jam.peer_perf(conn.id, late);
+            }
+            Ok(json!({ "t": t }))
+        }
+        // A bridge's player before it follows: not on the jam's clock yet
+        // (its link holds them back until then).
+        Request::PerfEvent(_) if conn.bridge => Err(RpcError::failed("a bridge's performance waits until it follows")),
         Request::SessionPeers(_) if daemon.jam.bridged() => {
             daemon.jam.call(json!({ "method": "session.peers", "params": {} })).await
         }
@@ -323,6 +339,7 @@ fn hello(core: &Shared, conn: &mut Conn, token: Option<&str>, p: HelloParams) ->
     }
     conn.user = p.user.clone().map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
     conn.seat = p.seat.clone();
+    conn.bridge = p.role == Some(Role::Bridge);
     let client_id = format!("{}#{}", conn.name, conn.id);
     let mut c = core.lock().unwrap();
     let role = c.role();
@@ -370,15 +387,16 @@ fn follow(
     let mut c = core.lock().unwrap();
     daemon.jam.peer_followed(conn.id, &conn.name, conn.user.clone());
     let peers = daemon.jam.peers(&c);
-    let r = c.replica_follow(&p, peers);
-    if r.is_err() {
-        daemon.jam.peer_gone(conn.id);
+    let r = c.replica_follow(&p, peers, conn.id);
+    if r.is_err() && daemon.jam.peer_gone(conn.id) {
+        c.perf_peer_gone(conn.id);
     }
     let r = r?;
     let (rx, _) = c.subscribe();
     drop(c);
-    let types = vec!["replica_op".to_string(), "replica_hash".to_string(), "clock_shift".to_string()];
-    conn.subscription = Some(forward_events(rx, Some(types), tx));
+    let types = vec!["replica_op".to_string(), "replica_hash".to_string(), "perf_event".to_string(), "clock_shift".to_string()];
+    // Not its own performance back.
+    conn.subscription = Some(forward_events_but(rx, Some(types), tx, Some(format!("bridge:{}", conn.id))));
     if r.snapshot.is_some() {
         tracing::info!("bridge {} follows from a snapshot at {}", conn.name, r.seq);
     }
@@ -387,9 +405,20 @@ fn follow(
 
 /// Send a connection the events it subscribed to.
 fn forward_events(
+    rx: broadcast::Receiver<Arc<EventEnvelope>>,
+    types: Option<Vec<String>>,
+    tx: &mpsc::UnboundedSender<String>,
+) -> JoinHandle<()> {
+    forward_events_but(rx, types, tx, None)
+}
+
+/// The same, leaving out performance events from `skip` (a bridge's own,
+/// relayed to the others).
+fn forward_events_but(
     mut rx: broadcast::Receiver<Arc<EventEnvelope>>,
     types: Option<Vec<String>>,
     tx: &mpsc::UnboundedSender<String>,
+    skip: Option<String>,
 ) -> JoinHandle<()> {
     let tx = tx.clone();
     tokio::spawn(async move {
@@ -407,6 +436,9 @@ fn forward_events(
                 && !matches!(env.event, Event::Lagged { .. })
                 && !types.iter().any(|t| t == env.event.type_name())
             {
+                continue;
+            }
+            if matches!(env.event, Event::PerfEvent { .. }) && skip.as_deref() == Some(env.origin.as_str()) {
                 continue;
             }
             let msg = json!({ "jsonrpc": "2.0", "method": EVENT_NOTIFICATION, "params": &*env });

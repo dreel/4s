@@ -111,6 +111,18 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Follow-ups
 
+- (2026-12-06, #73 gate review, left for later) (1) `NoteFrom` is its
+  own command: a timed one drained before its `NoteOn` arrives stamps
+  the next untimed note (the app's) with the other player's time, and
+  `last_perf` matches it; carry `from` on `NoteOn` / `NoteOff`. (2) On a
+  bridge with no clock estimate yet, `4s perf --at t` takes `t` as local
+  and the link adds the offset again; refuse `--at` there until it has
+  one. (3) The authority trusts the `user` and `device` a bridge sends,
+  so a bridge can end another player's held notes; check them against
+  the bridge's users. (4) After a link drops and comes back, keys the
+  bridge still holds are not sent again (the authority released them),
+  so they stay silent elsewhere until released. (5) `docs/api-parity.md`
+  does not list `perf.event` / `4s perf` or the other jam methods.
 - (2026-12-06, #72 gate review, left for later) (1) A locate that lands
   within half a tick after a tick fired replays that tick from the new
   position, solo too (`engine.rs`, locate refire); say so in
@@ -157,8 +169,26 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   `sample:` keys are left out of the jam's hash so a bridge without the
   files still agrees (`core/replica.rs`, `hash_of`). Phase 5's blobs
   remove both. A sampler load from an upload is refused on a bridge.
-- (2026-12-05, RFC 0014 phase 2) jam snapshot: no held notes (phase 3
-  plays performance).
+- (2026-12-05, RFC 0014 phase 3) jam performance: pitch bend and
+  `voice.trigger` (a gated note) play only where they are played, and
+  knob moves are not performance events yet. A bridge still refuses
+  `transport.record`, so only the authority records takes. The app's
+  notes (`voice.note_on`) go out as device `app`, so two of one user's
+  apps on one bridge release each other's notes elsewhere. Late events
+  are counted, but `D` is not tuned from them. Holders are
+  `perf:<user>/<device>` with no bridge in them: one user playing the
+  same device name from two bridges (the CLI's default `cli`) shares
+  one holder, and losing either bridge ends both's notes.
+- (2026-12-05, PR B review) jam performance: `Command::NoteFrom` is engine
+  state the next note takes; if the timed queue is full and one of the
+  pair goes untimed, or the note is dropped, a later note gets its stamp.
+  Carrying `from` on `NoteOn` / `NoteOff` would remove the pairing.
+- (2026-12-05, PR B review) jam performance tests: a key held through a
+  connection or a MIDI device (`conn:`, `input:`, `midi:` holders) across
+  a bridge's resync, and a bridge catching up after its link was down
+  (missed note-offs), have no e2e check: the CLI cannot hold a key past
+  its own connection, and no harness drops a link for a while. The e2e
+  covers the same code with `perf.event` holders and `jam resync`.
 - (2026-12-05, RFC 0014 phase 2) jam MIDI: on a bridge, MIDI input that
   edits (mapped knobs, a Block's pads) is refused (`Core::bridge_route`):
   it is resolved against the bridge's seats, which are not the
@@ -180,6 +210,13 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   song's bar lines). With bridges following, a stop ends a take and
   settles waiting launches when it is asked for, D before the engines
   stop: notes played in between are not in the take.
+- (2026-12-05, #72 review) jam timing: an op carries one timing, so a
+  `batch` with several tempo changes sends bridges only the last one's
+  grid (the authority scheduled each). And a bridge queues each transport
+  change no earlier than the last it queued, so a timed restart or locate
+  that arrives while a jump's start is queued (up to a bar ahead) lands
+  later there than on the authority (the PLL or the next jump puts it
+  back on the beat, not on the song position).
 - (2026-12-05, RFC 0014 phase 3) jam clock: the clock estimate assumes the
   link's two directions take as long; an asymmetric route (a slow uplink)
   offsets it by half the difference, which no ping exchange can see.

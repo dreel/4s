@@ -154,6 +154,13 @@ pub async fn run(o: Options<'_>) -> Result<()> {
         if e.method == "transport.record" {
             params["arm"] = Value::Null;
         }
+        // A performance event's stamp is on the recording daemon's clock:
+        // replayed, it is played now.
+        if e.method == "perf.event"
+            && let Some(p) = params.as_object_mut()
+        {
+            p.remove("t");
+        }
         let req = parse_request(&e.method, Some(params))
             .map_err(|err| anyhow!("entry {} ({}): {err}", e.seq, e.method))?;
         let key = (e.user.clone(), e.origin.clone(), e.context.seat.clone());

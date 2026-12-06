@@ -53,11 +53,15 @@ pub(super) struct ClientState {
 
 /// A note held by someone: `key` is the input note and channel (`input_key`), `note` what it played
 /// (after transpose) on instrument `slot`.
+#[derive(Clone)]
 pub(super) struct Held {
     pub holder: String,
     pub key: u16,
     pub slot: u8,
     pub note: u8,
+    pub velocity: f32,
+    /// Held for another replica's player (`perf_remote`, a catch-up).
+    pub remote: bool,
 }
 
 /// Pickup state of one knob: the parameter it drives, the value it last
@@ -637,9 +641,13 @@ impl Core {
         self.ensure_room(1)?;
         // One entry per played note: a key layered onto one instrument by
         // two bindings holds both notes, and its note-off releases both.
+        let velocity = velocity.clamp(0.0, 1.0);
         self.held.retain(|h| !(h.holder == holder && h.key == key && h.slot == slot && h.note == note));
-        self.held.push(Held { holder: holder.to_string(), key, slot, note });
-        self.send(Command::NoteOn { slot, note, velocity: velocity.clamp(0.0, 1.0), gate: false });
+        self.held.push(Held { holder: holder.to_string(), key, slot, note, velocity, remote: false });
+        // A player's note: stamped when it was played, and sent to the jam.
+        self.perf_note_from();
+        self.send(Command::NoteOn { slot, note, velocity, gate: false });
+        self.perf_share(PerfKind::NoteOn, slot, note, velocity, holder);
         Ok(())
     }
 
@@ -650,18 +658,21 @@ impl Core {
         self.held.retain(|h| {
             let hit = h.holder == holder && h.key == key && slot.is_none_or(|s| s == h.slot);
             if hit {
-                released.push((h.slot, h.note));
+                released.push(h.clone());
             }
             !hit
         });
         self.send_note_offs(released);
     }
 
-    fn send_note_offs(&mut self, released: Vec<(u8, u8)>) {
-        for (slot, note) in released {
+    fn send_note_offs(&mut self, released: Vec<Held>) {
+        for h in released {
+            let (slot, note) = (h.slot, h.note);
             if !self.held.iter().any(|h| h.slot == slot && h.note == note) {
+                self.perf_note_from();
                 self.send(Command::NoteOff { slot, note });
             }
+            self.perf_share(PerfKind::NoteOff, slot, note, 0.0, &h.holder);
         }
     }
 
@@ -675,7 +686,7 @@ impl Core {
         self.held.retain(|h| {
             let hit = h.holder == holder || h.holder.starts_with(&inputs);
             if hit {
-                released.push((h.slot, h.note));
+                released.push(h.clone());
             }
             !hit
         });
@@ -689,7 +700,7 @@ impl Core {
         self.held.retain(|h| {
             let hit = gone(&h.holder);
             if hit {
-                released.push((h.slot, h.note));
+                released.push(h.clone());
             }
             !hit
         });

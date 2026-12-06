@@ -232,6 +232,16 @@ pub struct ClockInfo {
     /// while it is stopped.
     pub started: Option<f64>,
     pub started_authority: Option<f64>,
+    /// Other players' performance events this daemon has played, and how
+    /// many arrived after their playout time.
+    pub perf_events: u64,
+    pub perf_late: u64,
+    /// The last note-on of them: when it was played (on the authority's
+    /// clock), and when this engine played it and was due to (local
+    /// session time).
+    pub last_perf: Option<PerfPlayed>,
+    /// The notes held here for players (keys down), by user and device.
+    pub held: Vec<HeldNote>,
     /// Where the song is, as the time it was (or would have been) at tick
     /// 0 at the tempo now, on the authority's clock: from the engine's
     /// last step report, exact (none while stopped). Equal on every
@@ -252,6 +262,25 @@ pub struct ClockInfo {
     /// How many such moves: of two shifts, the one with more is newer.
     #[serde(default)]
     pub moves: u64,
+}
+
+/// When a performance event from another replica played here.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct PerfPlayed {
+    /// When it was played at its source, on the authority's clock.
+    pub t: f64,
+    /// When it was due here (`t + D` on this daemon's session clock).
+    pub due: f64,
+    /// When the engine played it (this daemon's session clock).
+    pub at: f64,
+    pub late: bool,
+}
+
+/// What `perf.event` did here.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct PerfEventResult {
+    /// Its stamp, on the authority's clock.
+    pub t: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -280,6 +309,18 @@ pub struct ReplicaFollowResult {
     pub hash: String,
     pub snapshot: Option<ReplicaSnapshot>,
     pub ops: Vec<ReplicaOp>,
+    /// The notes the authority holds for other replicas' players (keys
+    /// down), with a snapshot or ops alike: the bridge holds exactly these
+    /// for them (it may have missed a note-off while its link was down).
+    /// Its own players' notes are not among them.
+    #[serde(default)]
+    pub held: Vec<HeldNote>,
+    /// The seq of the last event (`EventEnvelope::seq`) `held` includes:
+    /// a performance event up to it that reaches the bridge after it asked
+    /// to follow is already in `held` (0: unknown, all count).
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub events: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -344,6 +385,12 @@ pub struct ReplicaPingParams {
     /// The round trip the bridge measured on its last ping, in ms.
     #[serde(default)]
     pub rtt_ms: Option<f64>,
+    /// Other players' performance events the bridge has played, and how
+    /// many of them arrived after their playout time.
+    #[serde(default)]
+    pub events: Option<u64>,
+    #[serde(default)]
+    pub late: Option<u64>,
 }
 
 /// A bridge following this daemon (or, on a bridge, its authority).
@@ -359,6 +406,12 @@ pub struct Peer {
     pub rtt_ms: Option<f64>,
     /// Seconds since it followed.
     pub connected: f64,
+    /// Performance events that reached this bridge or came from it (its
+    /// own, at the authority; the others', at the bridge, as of its last
+    /// ping), and how many of them arrived after their playout time
+    /// (`t + D`): the late rate is `late / events`.
+    pub events: u64,
+    pub late: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -1890,6 +1943,9 @@ api! {
     ClockPing = "clock.ping" (ClockPingParams) -> ClockInfo;
     /// Set the jam's playout delay `D`, an edit of the authority's.
     JamDelay = "jam.delay" (JamDelayParams) -> ReplicaInfo;
+    /// Play a live performance event (a note on or off), stamped `t`: here
+    /// at once, and on the jam's other replicas at `t + D`.
+    PerfEvent = "perf.event" (PerfEvent) -> PerfEventResult;
 }
 
 /// Build a `Request` from a method name and JSON params (missing/null params
@@ -1938,7 +1994,7 @@ impl Method {
             | ProjectSave | ProjectLoad | ProjectImport | MidiRename | MidiSetSeat | MidiInput
             | SeatClaim | SeatCreate | SeatLeave | SeatRemove | SeatFocus | SeatPage | SeatBind
             | SeatUnbind | SeatMapCc | SeatUnmapCc | SeatLearnCc | SeatFollowKnobs | ClipSet | ClipAdd
-            | ClipRemove | ClipUpdate | ClipLength | ClipClear | ClipQuantize | ClipLaneSet | ClipLaneRemove | SeatApplyLayout | StepSet | DeviceAdd | DeviceRemove | DeviceMove | ModRoute | ModUnroute | SamplerLoad | SamplerClear | JamDelay => false,
+            | ClipRemove | ClipUpdate | ClipLength | ClipClear | ClipQuantize | ClipLaneSet | ClipLaneRemove | SeatApplyLayout | StepSet | DeviceAdd | DeviceRemove | DeviceMove | ModRoute | ModUnroute | SamplerLoad | SamplerClear | JamDelay | PerfEvent => false,
         }
     }
 
@@ -1987,6 +2043,8 @@ impl Method {
                 | SessionPeers
                 | ClockPing
                 | JamDelay
+                // Played at once, and sent on to the jam as it happens.
+                | PerfEvent
         )
     }
 }
