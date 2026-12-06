@@ -1250,15 +1250,13 @@ impl Core {
         let Some(c) = self.midi.connection(&msg.port) else { return };
         let (device, profile, model, role) = (c.device.clone(), c.profile, c.model.clone(), c.role.clone());
         // Pitch bend is a gesture, not an edit: it plays at once and is not
-        // journaled.
+        // journaled (nor, in a jam, sent to the others yet: see the backlog).
         if profile == DeviceProfile::Generic && msg.data.len() >= 3 && msg.data[0] & 0xf0 == 0xe0 {
             let seat = self.host_seat.clone();
             let model = model.as_deref().zip(role.as_deref());
             self.device_input(&seat, &device, profile, model, &format!("midi:{device}"), &msg.data, &origin);
             return;
         }
-        // Its notes are stamped when the driver got them (`midi_input`).
-        self.midi_at = Some(self.timing.clock.at(msg.at));
         let p = MidiInputParams {
             device: device.clone(),
             data: msg.data,
@@ -1271,6 +1269,8 @@ impl Core {
         if self.input_effect(&p, &client) == InputEffect::None {
             return;
         }
+        // Its notes are stamped when the driver got them (`midi_input`).
+        self.midi_at = Some(self.timing.clock.at(msg.at));
         let user = self.host_user.clone();
         let _ = self.handle(Request::MidiInput(p), &origin, &client, Some(&user));
         self.midi_at = None;

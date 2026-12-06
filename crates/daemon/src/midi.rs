@@ -329,4 +329,37 @@ mod tests {
         let off = at.duration_since(origin).as_secs_f64() * 1000.0 - hit as f64;
         assert!((off - 1.0).abs() < 0.01, "{off} ms after the hit");
     }
+
+    /// One late callback (30 ms) moves nothing; a driver clock that jumps
+    /// (restarts 2 s back) is followed after three messages; a driver clock
+    /// slower than ours is followed slowly.
+    #[test]
+    fn driver_clock_restarts_and_drift() {
+        let ms = |at: Instant, origin: Instant| at.duration_since(origin).as_secs_f64() * 1000.0;
+        let mut c = DriverClock::new();
+        let o = c.origin;
+        let driver = |ms: u64| (5_000 + ms) * 1000;
+        c.at(driver(100), o + Duration::from_millis(101));
+        let late = c.at(driver(150), o + Duration::from_millis(180));
+        assert!((ms(late, o) - 151.0).abs() < 0.01, "a late callback lands at {}", ms(late, o));
+        // The driver restarts: its stamps are 2 s behind from here on.
+        let back = |ms: u64| (3_000 + ms) * 1000;
+        let mut at = None;
+        for (i, t) in [200u64, 250, 300, 350].iter().enumerate() {
+            at = Some((i, c.at(back(*t), o + Duration::from_millis(t + 1))));
+        }
+        let (_, at) = at.unwrap();
+        assert!((ms(at, o) - 351.0).abs() < 0.01, "after the restart: {}", ms(at, o));
+        // A driver 0.005% slower: the lag grows 50 us a second, and the line
+        // follows within the slew (0.01%).
+        let mut c = DriverClock::new();
+        let o = c.origin;
+        let mut off = 0.0;
+        for s in 0..60u64 {
+            let ours = s * 1000 + 1;
+            let theirs = (s as f64 * 1000.0 * (1.0 - 5e-5) * 1000.0) as u64;
+            off = ms(c.at(theirs, o + Duration::from_millis(ours)), o) - ours as f64;
+        }
+        assert!(off.abs() < 0.1, "a slow driver clock: {off} ms off");
+    }
 }

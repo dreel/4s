@@ -123,6 +123,20 @@ check "a bridge's own held key survives its resync" "held: bob/keys 48" held b
 check "a resync holds the others' notes exactly once" "bob/keys 48 once" py '
 h = [x for x in clock("c")["held"] if x["note"] == 48]
 print("bob/keys 48 " + ("once" if len(h) == 1 else f"{len(h)} times"))' c
+# Resyncs while ann plays: events that overtake the follow answer wait
+# for it, so what cat holds is still what ann holds.
+s a perf D3 --instrument synth --device pad
+for i in 1 2 3 4 5; do
+  s c jam resync &
+  for n in C4 E4 G4; do s a perf $n --instrument synth --device seq; s a perf $n --off --instrument synth --device seq; done
+  wait
+done
+sleep 1
+check "resyncs while ann plays leave cat holding exactly her held key" "ann/pad 50 once, nothing else of hers" py '
+h = [x for x in clock("c")["held"] if x["user"] == "ann"]
+pad = [x for x in h if x["device"] == "pad" and x["note"] == 50]
+print("ann/pad 50 " + ("once" if len(pad) == 1 else f"{len(pad)} times") + (", nothing else of hers" if len(h) == len(pad) else f", and {h}"))' c
+s a perf D3 --off --instrument synth --device pad
 s b perf C3 --off --instrument synth --device keys
 WAIT_NONE=1 check "letting go after the resync ends it on the authority" "held: none" held a
 WAIT_NONE=1 check "and on cat's bridge" "held: none" held c

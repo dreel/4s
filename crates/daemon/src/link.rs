@@ -572,6 +572,8 @@ impl Session<'_> {
         // Ops that arrive before the follow is answered wait for it.
         let mut early: Vec<ReplicaOp> = Vec::new();
         let mut held_back: Vec<PerfEvent> = Vec::new();
+        // Others' events that arrive before the follow is answered.
+        let mut early_perf: Vec<PerfEvent> = Vec::new();
         // Requests not yet answered go again: the authority runs an op once.
         for (p, _) in self.waiting.iter() {
             let op = p.op.clone();
@@ -652,6 +654,9 @@ impl Session<'_> {
                                 early.clear();
                                 following = !caught;
                                 if caught {
+                                    for ev in early_perf.drain(..) {
+                                        c.perf_remote(ev, None);
+                                    }
                                     for ev in held_back.drain(..) {
                                         ob.call("perf.event", serde_json::to_value(ev).unwrap(), Pending::Perf);
                                     }
@@ -710,8 +715,14 @@ impl Session<'_> {
                             }
                             // Missed events: catch up from the last op applied.
                             // Another player's note: it plays here at t + D.
+                            // (While it catches up, after the follow answer:
+                            // the events can overtake it.)
                             Some("perf_event") => {
                                 let Ok(ev) = serde_json::from_value::<PerfEvent>(event["event"].clone()) else { continue };
+                                if following {
+                                    early_perf.push(ev);
+                                    continue;
+                                }
                                 self.core.lock().unwrap().perf_remote(ev, None);
                             }
                             Some("lagged") if !following => {

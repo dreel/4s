@@ -278,6 +278,10 @@ impl Core {
     /// which passes it on to the other bridges) or from the authority (on
     /// a bridge). Plays at `t + D`; true if it arrived too late for that.
     pub fn perf_remote(&mut self, ev: PerfEvent, peer: Option<u64>) -> bool {
+        // A bridge without a clock estimate yet cannot place it.
+        if self.clock_offset().is_none() {
+            return false;
+        }
         let (Some(t), Some(note)) = (ev.t, ev.data.note) else {
             return false;
         };
@@ -542,6 +546,16 @@ impl Core {
     pub(super) fn perf_reset(&mut self) {
         self.perf.peers.clear();
         self.perf.waiting.clear();
-        self.release_held_where(|h| h.starts_with("perf:"));
+        // Other replicas' players' notes (a player here keeps theirs).
+        let gone: Vec<seats::Held> = self.held.iter().filter(|h| h.remote).cloned().collect();
+        self.held.retain(|h| !h.remote);
+        for h in gone {
+            if !self.held.iter().any(|x| x.slot == h.slot && x.note == h.note) {
+                self.send(Command::NoteOff {
+                    slot: h.slot,
+                    note: h.note,
+                });
+            }
+        }
     }
 }
