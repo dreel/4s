@@ -812,13 +812,14 @@ impl Engine {
         let tick_len = self.tick_len.max(1.0);
         // The last tick fired is `tick - 1`, `tick_len` samples before the
         // next one is due.
-        // What is heard now went out `output_latency` ago, and the frames
-        // rendered but not handed out yet go out before anything new.
-        // A note played at `from` was played that much before the frames
-        // handed out now.
-        let since = from.map_or(0.0, |f| (self.pos.saturating_sub(self.buffered() as u64) as f64 - f as f64).max(0.0));
-        let delay = self.output_latency * self.sr as f64 + self.buffered() as f64 + since;
-        let back = (self.next_tick_at - self.pos as f64) / tick_len + delay / tick_len;
+        // A note is played at `from` (a session sample, as the frames
+        // handed out count them), else now: the frames rendered but not
+        // handed out yet go out before anything new. What is heard then
+        // went out `output_latency` before. (Exactly `from`, even when it
+        // falls among the frames not handed out yet: a stamp a little
+        // ahead of this clock places the note where it was played.)
+        let at = from.map_or_else(|| self.pos.saturating_sub(self.buffered() as u64) as f64, |f| f as f64);
+        let back = (self.next_tick_at - at + self.output_latency * self.sr as f64) / tick_len;
         let tick = self.tick as f64 - self.count_in as f64 - back;
         if tick < 0.0 {
             return Some((tick, self.start_pos as f64 + tick));
@@ -2155,6 +2156,33 @@ pub(crate) mod tests {
         assert!((first.unwrap().1 - 2.0).abs() < 1e-3, "tick 0 starts after the count-in: {first:?}");
         let t = live(&mut e);
         assert!((t - (96.0 - 9.6)).abs() < 1.0, "half a second into the song: {t}");
+    }
+
+    /// A stamped note (`NoteFrom`) reports the tick of its own sample, also
+    /// when that sample is among the frames rendered but not handed out
+    /// yet (a stamp a little ahead of the clock), not of the frames
+    /// handed out now. (120 bpm: a tick is 250 samples.)
+    #[test]
+    fn a_stamped_note_reports_the_tick_of_its_sample() {
+        let mut e = note_engine();
+        let mut fb = vec![];
+        let _ = e.apply(Command::Play { count_in: 0 }, &mut |_| {});
+        render_secs(&mut e, 1.0, &mut fb);
+        let out = e.pos - e.buffered() as u64;
+        let tick_at = |e: &mut Engine, at: u64| {
+            let mut got = None;
+            let _ = e.apply(Command::NoteFrom { at }, &mut |_| {});
+            let _ = e.apply(Command::NoteOn { slot: 0, note: 36, velocity: 0.7, gate: false }, &mut |f| {
+                if let Feedback::Live { tick, .. } = f {
+                    got = tick;
+                }
+            });
+            got.expect("a tick")
+        };
+        for at in [out - 1000, out, out + 100] {
+            let t = tick_at(&mut e, at);
+            assert!((t - at as f64 / 250.0).abs() < 1e-6, "played at sample {at} ({} handed out): tick {t}", out);
+        }
     }
 
     /// The transport plays placements from the locate point: a kick clip in
