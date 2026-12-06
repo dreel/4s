@@ -593,6 +593,13 @@ Clock and transport (`crates/daemon/src/clock.rs`,
   estimate is the offset of the lowest-RTT exchange of the last minute,
   or, once exchanges within 0.5 ms of it span 10 s, a line through them
   (drift). The authority stamps a ping before it takes the core lock.
+  When either session clock moves later at once (its engine's first
+  run, or a stall over 20 ms that the engine catches up on), the older
+  exchanges are put on the clock as it is now: each daemon reports the
+  moves it has made, in all (`ClockInfo.shift`), and the bridge keeps
+  both its own and the authority's with each exchange. Without this, a
+  bridge stalled for 300 ms kept an estimate 300 ms off until its best
+  exchanges aged out (`scripts/e2e-jam-time.sh` stalls one).
 - **Scheduled transport.** Once bridges follow, the authority schedules
   its transport on its own engine with timed commands too: play from
   stopped and stop at now + `D`; play while playing, locate while

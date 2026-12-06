@@ -80,4 +80,11 @@ song_zero: number | null,
  * Timed transport changes (a restart, a locate, a stop) that reached
  * this bridge after their time: it jumped onto the beat instead.
  */
-late_changes: number, };
+late_changes: number, 
+/**
+ * Seconds this daemon's session clock has moved later at once, in
+ * all (its engine's first run, a stall over 20 ms): a time it gave
+ * before a move is that much less on its clock now. A bridge uses
+ * the authority's to keep its older exchanges right.
+ */
+shift: number, };

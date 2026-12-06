@@ -66,7 +66,7 @@ out = []
 for d in ds[1:]:
     c = clock(d)
     err = abs(c["offset_ms"] - (c["epoch_unix"] - a) * 1000)
-    out.append(f"{d} {err:.3f} ms" + (" ok" if err < 1 else " OVER"))
+    out.append(f"{d} " + ("ok" if err < 1 else "OVER") + f" ({err:.3f} ms)")
 print(", ".join(out))
 ' "$@"
 }
@@ -104,8 +104,25 @@ URL=$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['url'])"
 start b --join "$URL"
 start c --join "$URL" --sim-network 30,1,0
 
-check "each bridge estimates the authority's clock within 1 ms" "b " offset_errors a b c
-check "(both of them, the slow link too)" "ok, c" offset_errors a b c
+check "each bridge estimates the authority's clock within 1 ms" "b ok" offset_errors a b c
+check "(both of them, the slow link too)" "c ok" offset_errors a b c
+# A stall moves a clock later at once (the engine catches up on the
+# samples it missed): bob's bridge stopped for 300 ms keeps its estimate,
+# its exchanges from before the stall put on its clock as it is now.
+check "a bridge stalled for 300 ms still estimates the clock within 1 ms" "b ok" py '
+pid = json.load(open(f"{tmp}/b/4sd.json"))["pid"]
+before = clock("b")["shift"]
+sig = __import__("signal")
+os.kill(pid, sig.SIGSTOP); time.sleep(0.3); os.kill(pid, sig.SIGCONT)
+wait(lambda: clock("b")["shift"] > before + 0.2, 10)
+n = clock("b")["exchanges"]
+wait(lambda: clock("b")["exchanges"] > n, 10)
+a = clock("a")["epoch_unix"]
+c = clock("b")
+err = abs(c["offset_ms"] - (c["epoch_unix"] - a) * 1000)
+moved = (c["shift"] - before) * 1000
+print("b " + ("ok" if err < 1 else "OVER") + f" ({err:.3f} ms; its clock moved {moved:.0f} ms)")
+' a b
 s a device add lfo
 s a set lfo.1.sync 0
 sleep 0.5 # the engine reports the LFO's anchor

@@ -128,7 +128,7 @@ impl Core {
     pub(super) fn clock_offset(&self) -> Option<f64> {
         match self.replica.role {
             Role::Authority => Some(0.0),
-            Role::Bridge => self.timing.sync.estimate(self.timing.clock.now()).map(|e| e.0),
+            Role::Bridge => self.timing.sync.estimate(self.timing.clock.now(), self.timing.clock.shift()).map(|e| e.0),
         }
     }
 
@@ -347,9 +347,11 @@ impl Core {
 
     // ---- a bridge ------------------------------------------------------------
 
-    /// A `clock.ping` exchange with the authority.
-    pub fn clock_exchange(&mut self, x: Exchange) {
-        self.timing.sync.add(x);
+    /// A `clock.ping` exchange with the authority, whose clock had moved
+    /// `remote_shift` in all (`ClockInfo::shift`).
+    pub fn clock_exchange(&mut self, x: Exchange, remote_shift: f64) {
+        let shifts = crate::clock::Shifts { local: self.timing.clock.shift(), remote: remote_shift };
+        self.timing.sync.add(x, shifts);
     }
 
     /// Forget the authority's clock (leaving a jam, or another authority).
@@ -371,7 +373,7 @@ impl Core {
     /// `clock.ping`, answered at session time `now`.
     pub fn clock_info(&self, sent: Option<f64>, now: f64) -> ClockInfo {
         let t = &self.timing;
-        let estimate = (self.replica.role == Role::Bridge).then(|| t.sync.estimate(now)).flatten();
+        let estimate = (self.replica.role == Role::Bridge).then(|| t.sync.estimate(now, t.clock.shift())).flatten();
         let offset = self.clock_offset();
         ClockInfo {
             sent,
@@ -393,6 +395,7 @@ impl Core {
             held: self.held_notes(None),
             song_zero: t.song_zero.zip(offset).map(|(z, o)| z + o),
             late_changes: t.late_changes,
+            shift: t.clock.shift(),
         }
     }
 
