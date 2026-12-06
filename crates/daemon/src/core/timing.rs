@@ -540,8 +540,14 @@ impl Core {
         let g = self.timing.grid;
         let at = g.next_bar(self.timing.clock.now() + offset + JUMP_AHEAD);
         let beat = g.beat_at(at);
-        let mut tick = (beat * PPQ as f64 + g.shift).round().max(0.0) as u64;
-        if let Some((start, end)) = self.song_loop().map(|(s, e)| (s as u64, e as u64))
+        let song = (beat * PPQ as f64 + g.shift).round();
+        // Bar lines run through a count-in (the song tick before the start
+        // position): a bar line there starts the rest of the count-in, so
+        // the song's start lands with the authority's.
+        let count_in = (self.locate as f64 - song).max(0.0) as u32;
+        let mut tick = if count_in > 0 { self.locate as u64 } else { song.max(0.0) as u64 };
+        if count_in == 0
+            && let Some((start, end)) = self.song_loop().map(|(s, e)| (s as u64, e as u64))
             && end > start
             && tick >= end
         {
@@ -551,13 +557,14 @@ impl Core {
         self.timing.last_at = self.timing.last_at.max(t);
         let sr = self.sample_rate as f64;
         self.send_at(t, Command::Locate { tick: tick.min(u32::MAX as u64) as u32 });
-        if self.send_at(t, Command::Play { count_in: 0 }) {
+        if self.send_at(t, Command::Play { count_in }) {
             self.starting += 1;
         }
         // The beat clock goes on through loops; the song position wraps.
         // (The engine now starts from there; the next play locates first.)
         self.send_at(t, Command::BeatAnchor { from: (t * sr).round(), beat });
-        self.timing.beat0 = Some(beat);
+        // The song beat at the engine's tick 0, after any count-in.
+        self.timing.beat0 = Some(beat + count_in as f64 / PPQ as f64);
         self.timing.relocations += 1;
         self.start_state(origin);
     }
