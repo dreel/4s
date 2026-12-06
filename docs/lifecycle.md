@@ -57,8 +57,8 @@ named by SHA-256 (RFC 0014 phase 5). `--blob-cache-mb N`
 (`FOURS_BLOB_CACHE_MB`, default 1024) caps it: past the cap the least
 recently used files that no pad plays are removed. `--blob-max-mb N`
 (`FOURS_BLOB_MAX_MB`, default and most 256) is the largest file a bridge
-fetches: a pad whose file is larger stays silent and says why
-(`unavailable` in `4s --json sampler`).
+fetches (or keeps of its own clients' loads): a pad whose file is larger
+stays silent and says why (`4s sampler`, `unavailable` in its JSON).
 
 `start` launches `4sd` in its own process group (closing the terminal or
 Ctrl-C does not affect it), waits until it is ready, and returns. It is a
