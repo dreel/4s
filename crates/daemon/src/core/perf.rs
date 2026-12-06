@@ -312,7 +312,7 @@ impl Core {
         let device = ev.device.clone().unwrap_or_default();
         let holder = holder(&user, &device);
         let slot = ev.data.instrument.as_deref().and_then(|i| self.slot_of(i))?;
-        if note > 127 || !t.is_finite() {
+        if note > 127 || !t.is_finite() || (t - self.authority_now()).abs() > STAMP_RANGE {
             return None;
         }
         let offset = self.clock_offset().unwrap_or(0.0);
@@ -326,12 +326,13 @@ impl Core {
         let send = |c: &mut Core, cmd: Command| {
             c.send_at(at, cmd);
         };
+        let mut again = false;
         match ev.kind {
             PerfKind::NoteOn => {
                 let velocity = ev.data.velocity.unwrap_or(1.0).clamp(0.0, 1.0);
                 let key = seats::input_key(0, note);
                 // Already held for them (from a catch-up): not again.
-                let again = self.held.iter().any(|h| {
+                again = self.held.iter().any(|h| {
                     h.remote && h.holder == holder && h.key == key && h.slot == slot
                 });
                 self.held.retain(|h| {
@@ -376,7 +377,7 @@ impl Core {
         self.perf.events += 1;
         self.perf.late += late as u64;
         // `last_perf` is the last note started.
-        if ev.kind == PerfKind::NoteOn {
+        if ev.kind == PerfKind::NoteOn && !again {
             let played = PerfPlayed {
                 t,
                 due,
@@ -425,10 +426,7 @@ impl Core {
                 .iter()
                 .any(|x| x.slot == h.slot && x.note == h.note)
             {
-                self.send(Command::NoteOff {
-                    slot: h.slot,
-                    note: h.note,
-                });
+                self.release_after_queued(h.slot, h.note);
             }
         }
         for h in gone {
@@ -461,6 +459,13 @@ impl Core {
             };
             self.perf_send(event, "jam");
         }
+    }
+
+    /// End a note another player held, after anything still queued for it
+    /// (its note-on may be waiting on the timed queue for up to `D`).
+    fn release_after_queued(&mut self, slot: u8, note: u8) {
+        let at = self.timing.clock.now() + self.timing.delay + MARGIN;
+        self.send_at(at, Command::NoteOff { slot, note });
     }
 
     /// The notes held here for players, by (user, device), as
@@ -521,10 +526,7 @@ impl Core {
             .retain(|h| !(h.remote && !want.iter().any(|w| same(w, h))));
         for h in stale {
             if !self.held.iter().any(|x| x.slot == h.slot && x.note == h.note) {
-                self.send(Command::NoteOff {
-                    slot: h.slot,
-                    note: h.note,
-                });
+                self.release_after_queued(h.slot, h.note);
             }
         }
         for w in want {
@@ -583,10 +585,7 @@ impl Core {
         self.held.retain(|h| !h.remote);
         for h in gone {
             if !self.held.iter().any(|x| x.slot == h.slot && x.note == h.note) {
-                self.send(Command::NoteOff {
-                    slot: h.slot,
-                    note: h.note,
-                });
+                self.release_after_queued(h.slot, h.note);
             }
         }
     }

@@ -14,13 +14,13 @@ cargo build -q -p fours-daemon -p fours-cli
 BIN=target/debug/4s
 TMP=$(mktemp -d)
 unset FOURS_URL FOURS_DATA_DIR FOURS_TOKEN FOURS_JOIN_TOKEN
-who() { case $1 in a) echo ann ;; b) echo bob ;; c) echo cat ;; s) echo sol ;; esac; }
+who() { case $1 in a) echo ann ;; b) echo bob ;; c) echo cat ;; s) echo sol ;; r) echo rex ;; esac; }
 on() { # on <a|b|c|s> <4s args...>
   local d=$1; shift
   FOURS_DATA_DIR="$TMP/$d" FOURS_USER="$(who "$d")" "$BIN" "$@" </dev/null
 }
 s() { on "$@" >/dev/null; }
-trap 'for d in a b c s; do on $d daemon stop --force >/dev/null 2>&1 || true; done; rm -rf "$TMP"' EXIT
+trap 'for d in a b c s r; do on $d daemon stop --force >/dev/null 2>&1 || true; done; rm -rf "$TMP"' EXIT
 pass=0
 check() { # check <description> <expected substring> <command...>
   local desc=$1 want=$2; shift 2
@@ -39,7 +39,7 @@ py() { # py <script> <daemons...>
   python3 - "$BIN" "$TMP" "$@" <<EOF
 import json, os, subprocess, sys, time
 bin, tmp, *ds = sys.argv[1:]
-who = {"a": "ann", "b": "bob", "c": "cat", "s": "sol"}
+who = {"a": "ann", "b": "bob", "c": "cat", "s": "sol", "r": "rex"}
 def run(d, *args):
     env = dict(os.environ, FOURS_DATA_DIR=f"{tmp}/{d}", FOURS_USER=who[d])
     return json.loads(subprocess.check_output([bin, "--json", *args], env=env, stdin=subprocess.DEVNULL))
@@ -216,5 +216,10 @@ SOLO=$(take s s)
 echo "     solo take: $SOLO"
 check "a take recorded on the authority from bob's bridge matches a solo one" "$SOLO" take a b
 check "(and it has the five notes)" "5" bash -c "echo '$SOLO' | wc -w | tr -d ' '"
+
+# The solo session (stamped notes and all) replays into a fresh daemon.
+on s journal export -o "$TMP/solo.json" >/dev/null
+start r
+check "a session with stamped notes replays" "replay matched" on r journal replay "$TMP/solo.json"
 
 echo "all $pass checks passed"

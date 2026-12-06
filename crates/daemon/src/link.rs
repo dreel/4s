@@ -387,7 +387,9 @@ async fn run(
                     }
                     Some(Ctl::Resync) => core.lock().unwrap().replica_forget(),
                 },
-                // Played while down: too late for anyone else.
+                // Played while down: too late for anyone else. (Note-offs
+                // too: the authority ended this bridge's players' notes
+                // when it saw the link go, `perf_peer_gone`.)
                 Some(_) = perf.recv() => {}
             }
             status.lock().unwrap().pending = waiting.len() as u32;
