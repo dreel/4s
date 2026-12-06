@@ -345,10 +345,15 @@ async fn bridge_sampler_load(
     user: &str,
     seat: Option<String>,
 ) -> Result<Value, RpcError> {
-    let known = core.lock().unwrap().bridge_load_check(&p)?;
-    if known {
+    let (known, here) = {
+        let c = core.lock().unwrap();
+        let known = c.bridge_load_check(&p)?;
+        (known, p.path.as_deref().is_some_and(|path| c.resolve_data_path(path).is_file()))
+    };
+    if known || (p.path.is_some() && !here) {
         // A sample the jam has (the sample editor's region of a pad's
-        // file): the authority has it under that path.
+        // file), or a path that is not a file here: one the authority
+        // reads on its host, as before phase 5.
         let request = serde_json::to_value(Request::SamplerLoad(p)).unwrap();
         return daemon.jam.forward(request, client, origin, user, seat).await;
     }

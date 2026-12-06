@@ -40,7 +40,7 @@ py() {
   python3 - "$BIN" "$TMP" "$@" <<EOF
 import hashlib, json, os, subprocess, sys, time
 bin, tmp = sys.argv[1:3]
-who = {"a": "ann", "b": "bob", "c": "cat", "d": "dan"}
+who = {"a": "ann", "b": "bob", "c": "cat", "d": "dan", "e": "eve"}
 def run(d, *args):
     env = dict(os.environ, FOURS_DATA_DIR=f"{tmp}/{d}", FOURS_USER=who[d])
     p = subprocess.run([bin, *args], env=env, capture_output=True, text=True)
@@ -213,6 +213,14 @@ EOF
 check "(cat's log says so)" "blob cache: evicted" grep -h "blob cache: evicted" "$TMP/c/logs/4sd.log"
 check "the jam agrees" "agree at seq" agree a b c
 
+# A region that falls between frames at 44.1 kHz (for eve, below).
+check "ann plays a region of pad 2 (from the authority)" "pad 2 region set" py <<'EOF'
+src = pad("a", 2)["path"]
+run("a", "call", "sampler.load", json.dumps({"pad": 2, "path": src, "start": 0.0123, "end": 0.2345}))
+p = pad("a", 2)
+print("pad 2 region set" if abs(p["start"] - 0.0123) < 1e-4 and abs(p["end"] - 0.2345) < 1e-4 else "NOT SET %s" % p)
+EOF
+
 # ---- a late joiner ---------------------------------------------------------
 start d --join "$URL" --sim-network 40,0,0
 check "a bridge that joins late fetches every sample the pads play" "3 of 3 fetched" py <<'EOF'
@@ -222,6 +230,22 @@ print("%d of 3 fetched" % sum(h in blobs("d") for h in want))
 EOF
 check "everyone agrees" "agree at seq" agree a b c d
 check "and all four render the same audio" "identical" renders_match a b c d
+
+# ---- a bridge at another engine rate --------------------------------------
+# Eve's engine runs at 44.1 kHz: her pads cut their frames at her rate, but
+# the state she hashes keeps the regions as the authority names them.
+FOURS_NULL_SAMPLE_RATE=44100 start e --join "$URL" --sim-network 40,0,0
+check "eve's bridge, at 44.1 kHz, fetches the samples and plays them" "3 pads playing at 44100 Hz" py <<'EOF'
+def pads():
+    try:
+        return js("e", "sampler")["pads"]
+    except ValueError:  # not joined yet: no sampler here
+        return []
+until(lambda: (lambda ps: len(ps) == 3 and all(not p["downloading"] for p in ps))(pads()), 30)
+ps = pads()
+print("%d pads playing at %d Hz" % (sum(1 for p in ps if not p["downloading"] and p["seconds"] > 0), js("e", "state")["audio"]["sample_rate"]))
+EOF
+check "and her hash agrees with everyone's, regions in it" "agree at seq" agree a b c d e
 
 # ---- the project format ------------------------------------------------------
 # A save writes each sample's hash (format 9); a format-8 bundle (no

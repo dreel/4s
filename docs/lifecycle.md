@@ -117,6 +117,7 @@ Background daemons log to `<data-dir>/logs/4sd.log` (`4sd --log-file`).
 | `FOURSD_BIN` | 4s, app | path to the `4sd` binary |
 | `FOURSD_ARGS` | app | extra daemon flags (e.g. `--no-audio --no-midi` in tests) |
 | `FOURS_BLOB_CACHE_MB` | 4sd | cap of the jam blob cache (default 1024) |
+| `FOURS_NULL_SAMPLE_RATE` | 4sd | engine rate without an audio device (default 48000; tests) |
 
 Binary lookup: `FOURSD_BIN`; in the packaged app `resources/bin/4sd`; in
 development `target/debug/4sd`; then `PATH`. The `4s daemon start` command

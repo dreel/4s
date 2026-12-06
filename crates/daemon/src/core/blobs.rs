@@ -213,14 +213,14 @@ impl Core {
         self.samples.values().flat_map(|pads| pads.values()).filter_map(|s| s.hash.clone()).collect()
     }
 
-    /// A blob fetched from the authority: kept (if it hashes right), and
-    /// the pads waiting for it get it.
     /// A wanted blob already in the cache (it arrived, but the engine was
     /// too busy to take it then): where it is, to read off the lock.
     pub fn blob_cached(&self, hash: &str) -> Option<PathBuf> {
         self.blobs.wanted.contains_key(hash).then(|| self.blobs.find(hash)).flatten()
     }
 
+    /// A blob fetched from the authority: kept (if it hashes right), and
+    /// the pads waiting for it get it.
     pub fn blob_arrived(&mut self, hash: &str, bytes: &[u8]) -> Result<(), String> {
         let Some(ext) = self.blobs.wanted.get(hash).cloned() else { return Ok(()) };
         let keep = self.played_hashes();
@@ -240,6 +240,7 @@ impl Core {
             }
             match self.cut_sample(&file, region.0, region.1, origin) {
                 Ok(mut cut) => {
+                    cut.keep_region(region);
                     cut.local = Some(file.clone());
                     cut.path = shown;
                     self.set_sample_unchecked(&id, pad, Some(cut));

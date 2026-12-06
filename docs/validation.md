@@ -110,7 +110,8 @@ same bytes, that a region of a pad applied on a bridge (a load of the
 pad's own path, as the app's sample editor sends it) goes up as it is
 without the file sent again, that a bridge's blob cache over its cap drops the sample no
 pad plays and keeps the rest, that a bridge joining late fetches every
-sample, and that a save writes hashes (format 9) and a format-8 bundle
+sample, that a bridge whose engine runs at 44.1 kHz (the others at 48)
+plays them and agrees on the hash, regions in it, and that a save writes hashes (format 9) and a format-8 bundle
 is hashed as it loads.
 
 No jam check reads inside a timing window: a CI runner is slow and

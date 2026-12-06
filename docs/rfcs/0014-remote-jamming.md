@@ -819,8 +819,12 @@ Samples (`crates/daemon/src/core/blobs.rs`, `samples.rs`, `link.rs`,
   then forwards the load naming that upload. The op that comes back names
   the hash, which the bridge has. This lifts phase 2's refusal. A load
   of a path the jam already names (a pad's file, or its region's source:
-  the sample editor applying a region) goes up as it is, for the
-  authority to read.
+  the sample editor applying a region), or of a path that is no file on
+  the bridge's host, goes up as it is, for the authority to read. A
+  bridge whose engine runs at another rate cuts a pad's frames at its own
+  rate but keeps the region's seconds as the authority names them, so
+  their hashes agree (`4sd --null-sample-rate` runs a headless daemon at
+  another rate for the e2e).
 - **Projects.** A save writes the hash of each bundle file (a region is a
   new WAV, with its own hash); a format-8 project (no hashes) is hashed
   as it loads. An authority loading a state value whose file is gone

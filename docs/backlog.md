@@ -151,7 +151,10 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   written to its cache there, every `sampler.load` and finished upload
   reads and hashes its file there (on a cache miss), and `Blobs::find`
   lists `blobs/` on each
-  lookup (hash and write off the lock; keep an index). (6) On a bridge,
+  lookup (hash and write off the lock; keep an index). The source cache
+  hashes each file it decodes too, with its own hash and memo: one
+  SHA-256 for both would read it once; and a project save hashes each
+  bundle file again after writing it. (6) On a bridge,
   the sample editor shows a region's source (`origin.path`, a file on
   the authority's host) only if that file is on the bridge's host too:
   only the region's own bytes travel. (7) A bridge's `sampler.load`

@@ -43,6 +43,18 @@ pub(super) struct SampleState {
 }
 
 impl SampleState {
+    /// On a bridge: the region as the jam's state names it. The frames
+    /// are cut at this engine's rate, which can differ from the
+    /// authority's; the state (and its hash) keeps the authority's values.
+    pub(super) fn keep_region(&mut self, region: (Option<f64>, Option<f64>)) {
+        if let Some(start) = region.0 {
+            self.start = start;
+        }
+        if let Some(end) = region.1 {
+            self.end = end;
+        }
+    }
+
     /// Whether the pad plays all of its file.
     fn whole(&self) -> bool {
         self.start <= 1e-9 && (self.end - self.file_seconds).abs() < 1e-6
@@ -273,6 +285,9 @@ impl Core {
             self.blobs.touch(&file);
             s.local = Some(file);
             s.path = path.to_path_buf();
+        }
+        if bridge {
+            s.keep_region(region);
         }
         Ok(s)
     }

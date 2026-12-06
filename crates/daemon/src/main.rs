@@ -66,6 +66,10 @@ struct Args {
     /// phase 5), in MB: the least recently used that no pad plays go first.
     #[arg(long, env = "FOURS_BLOB_CACHE_MB", default_value_t = core::DEFAULT_BLOB_CACHE_MB)]
     blob_cache_mb: f64,
+    /// The engine's sample rate when there is no audio device (headless,
+    /// `--no-audio`), in Hz: tests run daemons at different rates with it.
+    #[arg(long, env = "FOURS_NULL_SAMPLE_RATE", default_value_t = audio::NULL_SAMPLE_RATE)]
+    null_sample_rate: u32,
     /// Join the jam of the authority at this URL as a bridge (RFC 0014),
     /// e.g. ws://studio.local:4440. Its project replaces this one.
     #[arg(long)]
@@ -164,11 +168,11 @@ fn run(args: Args) -> Result<()> {
                         tracing::info!("audio: {name} @ {sr} Hz");
                         (status, link, clock)
                     }
-                    Err(e) => null_audio(Some(format!("{e}"))),
+                    Err(e) => null_audio(args.null_sample_rate, Some(format!("{e}"))),
                 }
             }
-            Some(Err(e)) => null_audio(Some(format!("{e}"))),
-            None => null_audio(None),
+            Some(Err(e)) => null_audio(args.null_sample_rate, Some(format!("{e}"))),
+            None => null_audio(args.null_sample_rate, None),
         }
     };
     let fours_engine::EngineLink { commands, timed, mut feedback, mut returns } = link;
@@ -331,14 +335,15 @@ fn run(args: Args) -> Result<()> {
     }
 }
 
-fn null_audio(error: Option<String>) -> (fours_protocol::AudioStatus, fours_engine::EngineLink, Arc<clock::SessionClock>) {
+fn null_audio(rate: u32, error: Option<String>) -> (fours_protocol::AudioStatus, fours_engine::EngineLink, Arc<clock::SessionClock>) {
     if let Some(e) = &error {
         tracing::warn!("audio device unavailable ({e}); running headless");
     } else {
         tracing::info!("audio: disabled (--no-audio); running headless");
     }
-    let (rt, link) = RtEngine::new(Engine::new(audio::NULL_SAMPLE_RATE));
-    let clock = Arc::new(clock::SessionClock::new(audio::NULL_SAMPLE_RATE));
+    let rate = rate.clamp(8000, 192_000);
+    let (rt, link) = RtEngine::new(Engine::new(rate));
+    let clock = Arc::new(clock::SessionClock::new(rate));
     let mut status = audio::start_null(rt, clock.clone());
     status.error = error;
     (status, link, clock)
