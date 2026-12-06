@@ -174,7 +174,7 @@ fn predictable(m: Method) -> bool {
 /// Keys an edit shown first can hold (the transport and the jam's own
 /// settings come only from the authority).
 fn overlaid(key: &str) -> bool {
-    !(key.starts_with("transport:") || key.starts_with("jam:"))
+    !(key.starts_with("transport:") || key.starts_with("jam:") || key == "param:transport.tempo")
 }
 
 /// Methods a bridge's client cannot have the authority run for it: the
@@ -236,7 +236,7 @@ impl Core {
             url: None,
             connected: r.role == Role::Authority,
             seq: if r.role == Role::Authority && !r.replicating { self.journal.seq() } else { r.seq },
-            hash: if r.role == Role::Bridge && r.snapshots > 0 { hash_of(&r.confirmed) } else { hash_of(&self.replica_doc()) },
+            hash: if r.role == Role::Bridge && r.snapshots > 0 { hash_of(&self.checked_doc()) } else { hash_of(&self.replica_doc()) },
             checked: r.checked.map(|c| c.0),
             agree: r.checked.map(|c| c.1),
             pending: 0,
@@ -568,6 +568,9 @@ impl Core {
             }
             // A knob being turned plays here and goes up as performance.
             Request::ParamSet(p) if p.gesture == Some(true) && p.path != "transport.tempo" => return Route::Local,
+            // The tempo moves the jam's beat grid: the authority times it
+            // (shown first, the bridge's engine would change tempo early).
+            Request::ParamSet(p) if p.path == "transport.tempo" => return Route::Forward,
             // An upload is a file here; the authority loads paths of its own.
             Request::SamplerLoad(p) if p.upload.is_some() => {
                 return Route::Refuse("this daemon is a bridge: samples do not travel to the authority yet".into());
@@ -792,7 +795,7 @@ impl Core {
         if r.hashes.len() == HASHES_KEPT {
             r.hashes.pop_front();
         }
-        let mine = hash_of(&self.replica.confirmed);
+        let mine = hash_of(&self.checked_doc());
         self.replica.hashes.push_back((op.seq, mine));
         true
     }
@@ -813,6 +816,22 @@ impl Core {
         if let Some(c) = &mut self.replica.capture {
             c.push(r);
         }
+    }
+
+    /// What a bridge's hash covers: the state it shows, with the keys its
+    /// own edits in flight hold put back to the authority's values. So
+    /// anything else it shows that the authority does not have (a set
+    /// that failed here, a move that never went up) is a mismatch, and a
+    /// snapshot puts it right.
+    fn checked_doc(&self) -> Doc {
+        let mut d = self.replica_doc();
+        for k in self.overlay_keys(0) {
+            match self.replica.confirmed.get(&k) {
+                Some(v) => d.insert(k, v.clone()),
+                None => d.remove(&k),
+            };
+        }
+        d
     }
 
     /// Keys this bridge's edits in flight hold, from the `from`th on.

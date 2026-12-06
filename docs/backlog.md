@@ -256,6 +256,16 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   the gesture's op arrives. (8) `controller.press` and Block presses go
   up as `step.set` / `clip.launch` / `song.back`, so the authority's
   journal shows those, not the press.
+- (2026-12-06, part 1 re-gate review) jam optimistic edits: a
+  `clip.launch` / `song.back` shown first switches the bridge's engine
+  about half a round trip before the authority runs it, so near a launch
+  boundary they can switch a boundary apart with no rollback (forward
+  them, or time launches by the op). A rollback inside `replica_apply` is
+  journaled twice: in the `replica.rollback` entry and in the op entry's
+  `changes` (take the op's diff before settling). The overlay has no cap
+  while the link is down (like `waiting`). The knob flash and the
+  rollback notice have no Electron e2e (the jam spec could refuse a
+  bridge's edit as e2e-jam-optimistic.sh does).
 - (2026-12-05, #73 re-gate review) jam performance: a bridge can set any
   `user`/`device` on a `perf.event` (`server.rs`), so it can release
   another player's notes or act under their name; check `user` against
