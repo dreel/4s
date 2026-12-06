@@ -149,8 +149,9 @@ scripts/check.sh                             # all tests: Rust, codegen, CLI e2e
   (renders hear them) but are not journaled or sent to the jam until
   `4s preview send` (one change, one undo step) or `4s preview cancel`.
   Plain `4s preview` lists what is held and which held keys others
-  changed meanwhile (conflicts); adds, removes, and undo are refused
-  while previewing. `scripts/e2e-preview.sh` and `ui/e2e/preview.spec.ts`
+  changed meanwhile (conflicts); adding or removing instruments, clips,
+  channels, or devices, and undo, are refused while previewing (notes
+  and steps are held). `scripts/e2e-preview.sh` and `ui/e2e/preview.spec.ts`
   check it.
 - `4s journal export -o rec.json` saves a session; `4s journal replay rec.json`
   (into an isolated daemon -- it replaces the project) reproduces it and

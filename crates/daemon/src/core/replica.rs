@@ -766,6 +766,11 @@ impl Core {
                 k if held.contains(k) => {
                     if self.preview_holds(k) {
                         previewed.push((c.key.clone(), c.after.clone()));
+                        // A held clip's length or name whose clip was
+                        // removed: it goes here too (flagged, not kept).
+                        if k.starts_with("clip:") && c.after.is_null() {
+                            sets.push((c.key.clone(), Value::Null));
+                        }
                     }
                 }
                 k => {

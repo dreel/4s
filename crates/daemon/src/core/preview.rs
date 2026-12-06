@@ -116,11 +116,20 @@ impl Core {
         true
     }
 
+    /// The held values to show: all but a clip's length or name whose
+    /// clip someone else removed meanwhile (flagged, not made again).
+    fn preview_shown(&self) -> Vec<(String, Value)> {
+        let Some(p) = &self.preview else { return Vec::new() };
+        p.held
+            .iter()
+            .filter(|(k, _)| !(k.starts_with("clip:") && p.base.get(*k).is_some_and(Value::is_null)))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
     /// After `preview_shared_in`: the held values show again.
     pub(super) fn preview_shared_out(&mut self) {
-        let Some(held) = self.preview.as_ref().map(|p| p.held.clone().into_iter().collect::<Vec<_>>()) else {
-            return;
-        };
+        let held = self.preview_shown();
         if !held.is_empty() {
             let _ = self.apply_sets(&held, "preview");
         }
@@ -129,11 +138,11 @@ impl Core {
     /// Run `f` on the shared state (a save, a snapshot for a bridge): the
     /// held keys show their shared values meanwhile.
     pub(super) fn with_shared<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let Some((base, held)) = self.preview.as_ref().filter(|p| !p.held.is_empty()).map(|p| {
-            (p.base.clone().into_iter().collect::<Vec<_>>(), p.held.clone().into_iter().collect::<Vec<_>>())
-        }) else {
+        let Some(base) = self.preview.as_ref().filter(|p| !p.held.is_empty()).map(|p| p.base.clone().into_iter().collect::<Vec<_>>())
+        else {
             return f(self);
         };
+        let held = self.preview_shown();
         let _ = self.apply_sets(&base, "preview");
         let r = f(self);
         let _ = self.apply_sets(&held, "preview");
@@ -446,8 +455,10 @@ impl Core {
 
     /// After a snapshot replaced the state: the held values show again.
     pub(super) fn preview_show_again(&mut self, origin: &str) {
-        let Some(p) = &self.preview else { return };
-        let held: Vec<(String, Value)> = p.held.clone().into_iter().collect();
+        if self.preview.is_none() {
+            return;
+        }
+        let held = self.preview_shown();
         if !held.is_empty() {
             let _ = self.apply_sets(&held, origin);
         }

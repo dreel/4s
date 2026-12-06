@@ -261,6 +261,32 @@ print("%s everywhere" % get("d", "mixer.1.volume"))
 EOF
 check "and the jam agrees" "agree at seq" agree a b c d
 
+# ---- a held clip removed meanwhile -----------------------------------------
+check "cat adds a second drums clip" "2 clips" py <<'EOF'
+run("c", "clip", "new", "drums", "--keep")
+print("%d clips" % len(js("c", "clip", "list", "drums")["tracks"][0]["clips"]))
+EOF
+check "everyone has it" "agree at seq" agree a b c d
+check "a clip removed while held: flagged, not made again (authority and bridge)" "ann: 1 clip, conflict; bob: 1 clip, conflict; cat: 1 clip" py <<'EOF'
+n = lambda d: len(js(d, "clip", "list", "drums")["tracks"][0]["clips"])
+run("a", "preview", "on")
+run("a", "clip", "length", "drums", "12", "--clip", "2")
+run("b", "preview", "on")
+run("b", "clip", "rename", "drums", "held", "--clip", "2")
+run("c", "clip", "del", "drums", "--clip", "2")
+until(lambda: any(c["key"].startswith("clip:") for c in js("a", "preview")["conflicts"]))
+until(lambda: any(c["key"].startswith("clip:") for c in js("b", "preview")["conflicts"]))
+# Another request runs on the authority meanwhile (the held values go under
+# it and come back): the clip is still not made again.
+run("c", "set", "mixer.1.volume", "0.5")
+until(lambda: get("a", "mixer.1.volume") == 0.5 and get("b", "mixer.1.volume") == 0.5)
+fl = lambda d: "conflict" if any(c["key"].startswith("clip:") for c in js(d, "preview")["conflicts"]) else "NO CONFLICT"
+print("ann: %d clip, %s; bob: %d clip, %s; cat: %d clip" % (n("a"), fl("a"), n("b"), fl("b"), n("c")))
+run("a", "preview", "cancel")
+run("b", "preview", "cancel")
+EOF
+check "everyone agrees after both cancel" "agree at seq" agree a b c d
+
 # ---- a new project ends a preview ------------------------------------------
 check "bob's new project ends ann's preview on the authority; nothing of hers is kept" "ann: not previewing, volume as bob's" py <<'EOF'
 run("a", "preview", "on")
