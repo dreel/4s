@@ -112,6 +112,7 @@ tone("kick.wav", 0.2, 110)   # 38 KB
 tone("snare.wav", 0.3, 330)  # 58 KB
 tone("big1.wav", 0.5, 440)   # 96 KB
 tone("big2.wav", 0.4, 550)   # 77 KB
+tone("tiny.wav", 0.1, 660)   # 19 KB
 EOF
 
 start a
@@ -246,6 +247,33 @@ ps = pads()
 print("%d pads playing at %d Hz" % (sum(1 for p in ps if not p["downloading"] and p["seconds"] > 0), js("e", "state")["audio"]["sample_rate"]))
 EOF
 check "and her hash agrees with everyone's, regions in it" "agree at seq" agree a b c d e
+
+# ---- a sample too large to fetch -------------------------------------------
+# Eve joins again fetching at most 70 KB: pad 3's sample (77 KB) is given
+# up on at once (its pad silent, saying why), and samples loaded after it
+# still arrive.
+s e daemon stop --force
+rm -rf "$TMP/e/blobs"
+FOURS_BLOB_MAX_MB=0.07 start e --join "$URL" --sim-network 40,0,0
+check "a sample over the bridge's limit is given up on, and says why" "pad 3 unavailable (over the 0.07 MB limit), not downloading; pads 1 and 2 playing" py <<'EOF'
+def p3():
+    try:
+        return pad("e", 3)
+    except ValueError:
+        return None
+until(lambda: (p3() or {}).get("unavailable"), 30)
+p = pad("e", 3)
+ok12 = all(pad("e", n) and not pad("e", n)["downloading"] and not pad("e", n)["unavailable"] for n in (1, 2))
+print("pad 3 %s (%s), %s; pads 1 and 2 %s" % ("unavailable" if p["unavailable"] else "AVAILABLE", (p["unavailable"] or "").split(": ")[-1], "downloading" if p["downloading"] else "not downloading", "playing" if ok12 else "NOT PLAYING"))
+EOF
+check "a sample loaded after it (pad 4) still arrives" "pad 4 playing on eve" py <<'EOF'
+run("b", "sampler", "load", "4", f"{tmp}/files/tiny.wav")
+until(lambda: (lambda p: p and p["hash"] == sha("tiny.wav") and not p["downloading"])(pad("e", 4)), 30)
+p = pad("e", 4)
+print("pad 4 %s on eve" % ("playing" if p and p["hash"] == sha("tiny.wav") and not p["downloading"] and not p["unavailable"] else "NOT PLAYING %s" % p))
+run("b", "sampler", "clear", "4")
+EOF
+check "and her hash still agrees (a pad waiting or given up on is the same state)" "agree at seq" agree a b c d e
 
 # ---- the project format ------------------------------------------------------
 # A save writes each sample's hash (format 9); a format-8 bundle (no

@@ -121,7 +121,8 @@ impl Core {
                         file_seconds: if s.pending { 0.0 } else { s.file_seconds },
                         origin: s.origin.clone(),
                         hash: s.hash.clone(),
-                        downloading: s.pending,
+                        downloading: s.pending && self.blob_unavailable(s.hash.as_deref()).is_none(),
+                        unavailable: if s.pending { self.blob_unavailable(s.hash.as_deref()) } else { None },
                     })
                     .collect()
             })

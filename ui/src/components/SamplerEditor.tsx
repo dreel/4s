@@ -53,7 +53,9 @@ function PadControls({
           selected ? "bg-zinc-800 border-amber-500/70" : "bg-zinc-900 border-zinc-800 hover:border-zinc-600"
         } ${sample ? "text-zinc-200" : "text-zinc-600"}`}
         title={
-          sample?.downloading
+          sample?.unavailable
+            ? `${sample.name}: not fetched from the jam's authority (${sample.unavailable}); silent here`
+            : sample?.downloading
             ? `${sample.name}: on its way from the jam's authority (silent until it is here)`
             : sample
               ? `${sample.name} (${sample.seconds.toFixed(2)} s): click to audition and select`
@@ -70,6 +72,11 @@ function PadControls({
         {sample?.downloading && (
           <span className="ml-1 text-amber-400" data-testid={`pad-downloading-${id}-${pad}`}>
             downloading
+          </span>
+        )}
+        {sample?.unavailable && (
+          <span className="ml-1 text-red-400" data-testid={`pad-unavailable-${id}-${pad}`}>
+            unavailable
           </span>
         )}
       </button>
@@ -97,7 +104,7 @@ export function SamplerEditor({ id }: { id: string }) {
    * opens on the whole file; `n` counts loads, so each opens it anew. */
   const [cut, setCut] = useState<{ pad: number; n: number; path: string } | null>(null);
   // (A pad whose sample is still on its way has no waveform here yet.)
-  const loaded = useApp((s) => !!s.snapshot?.samplers.find((x) => x.instrument === id)?.pads.some((x) => x.pad === pad && !x.downloading));
+  const loaded = useApp((s) => !!s.snapshot?.samplers.find((x) => x.instrument === id)?.pads.some((x) => x.pad === pad && !x.downloading && !x.unavailable));
   const p = (name: string) => `${id}.${pad}.${name}`;
   return (
     <div className="flex flex-col gap-3" data-testid={`sampler-editor-${id}`}>

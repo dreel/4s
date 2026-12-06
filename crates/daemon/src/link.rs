@@ -534,47 +534,105 @@ impl Outbox {
 /// a pad still waits for it; the core checks its hash, keeps it, and gives
 /// it to the pads. Ends when the link is left.
 async fn fetch_blobs(core: Shared, ctl: mpsc::UnboundedSender<Ctl>, mut wanted: mpsc::UnboundedReceiver<(String, String)>) {
-    while let Some((hash, _)) = wanted.recv().await {
-        let mut wait = Duration::from_millis(250);
-        while core.lock().unwrap().blob_still_wanted(&hash) {
-            let cached = core.lock().unwrap().blob_cached(&hash);
-            let got = match cached {
-                Some(file) => tokio::fs::read(&file).await.map_err(|e| format!("{}: {e}", file.display())),
-                None => fetch_blob(&ctl, &hash).await,
-            };
-            let why = match got {
-                Ok(bytes) => match core.lock().unwrap().blob_arrived(&hash, &bytes) {
-                    Ok(()) => break,
-                    Err(e) => e,
-                },
-                Err(e) => e,
-            };
-            tracing::warn!("blob {hash}: {why}; trying again in {:.1} s", wait.as_secs_f64());
-            tokio::time::sleep(wait).await;
-            wait = (wait * 2).min(Duration::from_secs(5));
+    // Each hash to fetch, when to try it next, its wait before the try
+    // after, and how often its bytes came but were not taken. A hash that
+    // waits does not hold up the others.
+    struct Try {
+        hash: String,
+        at: tokio::time::Instant,
+        wait: Duration,
+        bad: u32,
+    }
+    let mut queue: Vec<Try> = Vec::new();
+    let mut open = true;
+    loop {
+        let next = queue.iter().map(|t| t.at).min();
+        tokio::select! {
+            got = wanted.recv(), if open => match got {
+                Some((hash, _)) => {
+                    if !queue.iter().any(|t| t.hash == hash) {
+                        let at = tokio::time::Instant::now();
+                        queue.push(Try { hash, at, wait: Duration::from_millis(250), bad: 0 });
+                    }
+                    continue;
+                }
+                None => open = false,
+            },
+            _ = tokio::time::sleep_until(next.unwrap_or_else(tokio::time::Instant::now)), if next.is_some() => {}
         }
+        if !open && queue.is_empty() {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let Some(i) = queue.iter().position(|t| t.at <= now) else { continue };
+        let mut t = queue.swap_remove(i);
+        if !core.lock().unwrap().blob_still_wanted(&t.hash) {
+            continue;
+        }
+        let (cached, max) = {
+            let c = core.lock().unwrap();
+            (c.blob_cached(&t.hash), c.blob_max())
+        };
+        let got = match cached {
+            Some(file) => tokio::fs::read(&file).await.map_err(|e| Fetch::Again(format!("{}: {e}", file.display()))),
+            None => fetch_blob(&ctl, &t.hash, max).await,
+        };
+        let why = match got {
+            Ok(bytes) => match core.lock().unwrap().blob_arrived(&t.hash, &bytes) {
+                Ok(()) => continue,
+                Err(e) if e.busy => e.why,
+                Err(e) => {
+                    t.bad += 1;
+                    if e.last || t.bad >= BLOB_TRIES {
+                        core.lock().unwrap().blob_failed(&t.hash, &e.why);
+                        continue;
+                    }
+                    e.why
+                }
+            },
+            Err(Fetch::Final(why)) => {
+                core.lock().unwrap().blob_failed(&t.hash, &why);
+                continue;
+            }
+            Err(Fetch::Again(why)) => why,
+        };
+        tracing::warn!("blob {}: {why}; trying again in {:.1} s", t.hash, t.wait.as_secs_f64());
+        t.at = tokio::time::Instant::now() + t.wait;
+        t.wait = (t.wait * 2).min(Duration::from_secs(5));
+        queue.push(t);
     }
 }
 
+/// Times a blob's bytes may come but not be taken (they hash wrong, say)
+/// before a bridge gives up on it.
+const BLOB_TRIES: u32 = 3;
+
+/// Why a fetch failed: worth another try, or not.
+enum Fetch {
+    Again(String),
+    Final(String),
+}
+
 /// All of a sample's bytes, from the authority.
-async fn fetch_blob(ctl: &mpsc::UnboundedSender<Ctl>, hash: &str) -> Result<Vec<u8>, String> {
+async fn fetch_blob(ctl: &mpsc::UnboundedSender<Ctl>, hash: &str, max: u64) -> Result<Vec<u8>, Fetch> {
+    use Fetch::Again;
     let mut bytes: Vec<u8> = Vec::new();
     loop {
         let (tx, rx) = oneshot::channel();
         let req = json!({ "method": "blob.get", "params": BlobGetParams { hash: hash.to_string(), offset: bytes.len() as u64 } });
-        ctl.send(Ctl::Call(req, tx)).map_err(|_| "the link is gone".to_string())?;
+        ctl.send(Ctl::Call(req, tx)).map_err(|_| Again("the link is gone".to_string()))?;
         let r = tokio::time::timeout(ANSWER_WAIT, rx)
             .await
-            .map_err(|_| "the authority did not answer in time".to_string())?
-            .map_err(|_| "the link dropped".to_string())?
-            .map_err(|e| e.message)?;
-        let chunk: BlobChunk = serde_json::from_value(r).map_err(|e| format!("blob.get: {e}"))?;
-        if chunk.size > MAX_UPLOAD_TOTAL_BYTES {
-            return Err(format!("{} bytes: over {} MB", chunk.size, MAX_UPLOAD_TOTAL_BYTES / 1024 / 1024));
+            .map_err(|_| Again("the authority did not answer in time".to_string()))?
+            .map_err(|_| Again("the link dropped".to_string()))?
+            .map_err(|e| Again(e.message))?;
+        let chunk: BlobChunk = serde_json::from_value(r).map_err(|e| Again(format!("blob.get: {e}")))?;
+        if chunk.size > max {
+            return Err(Fetch::Final(format!("{} bytes: over the {} limit", chunk.size, crate::core::mb(max))));
         }
-        let data = base64_decode(&chunk.data)?;
+        let data = base64_decode(&chunk.data).map_err(Again)?;
         if chunk.offset != bytes.len() as u64 || (data.is_empty() && (bytes.len() as u64) < chunk.size) {
-            return Err("the authority sent a chunk out of place".into());
+            return Err(Again("the authority sent a chunk out of place".into()));
         }
         bytes.extend_from_slice(&data);
         if bytes.len() as u64 >= chunk.size {

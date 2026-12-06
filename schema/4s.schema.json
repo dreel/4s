@@ -2512,6 +2512,14 @@
             "description": "The region of the file the pad plays, in seconds.",
             "format": "double",
             "type": "number"
+          },
+          "unavailable": {
+            "default": null,
+            "description": "On a bridge, why the sample cannot be fetched (over the size\nlimit, or it never arrived intact): the pad stays silent.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -10754,6 +10762,14 @@
             "description": "The region of the file the pad plays, in seconds.",
             "format": "double",
             "type": "number"
+          },
+          "unavailable": {
+            "default": null,
+            "description": "On a bridge, why the sample cannot be fetched (over the size\nlimit, or it never arrived intact): the pad stays silent.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

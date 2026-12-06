@@ -15,7 +15,7 @@ mod devices;
 mod grid;
 mod lanes;
 mod perf;
-pub use blobs::DEFAULT_BLOB_CACHE_MB;
+pub use blobs::{DEFAULT_BLOB_CACHE_MB, mb};
 pub use perf::Up;
 pub(crate) mod preview;
 pub(crate) mod record;
