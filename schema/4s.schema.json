@@ -1221,8 +1221,13 @@
             "type": "object"
           },
           {
-            "description": "The authority's session clock moved later at once (a stall, a\nmachine that slept): its `shift` in all, so its bridges put their\nclock exchanges on its clock as it is now without waiting for the\nnext one.",
+            "description": "The authority's session clock moved at once (a stall, a machine\nthat slept): its `shift` in all and its count of `moves`, so its\nbridges put their clock exchanges on its clock as it is now without\nwaiting for the next one.",
             "properties": {
+              "moves": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "shift": {
                 "format": "double",
                 "type": "number"
@@ -1234,7 +1239,8 @@
             },
             "required": [
               "type",
-              "shift"
+              "shift",
+              "moves"
             ],
             "type": "object"
           },
