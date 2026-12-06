@@ -63,7 +63,15 @@ impl RpcError {
     pub fn failed(msg: impl Into<String>) -> Self {
         Self { code: -32000, message: msg.into() }
     }
+    /// A bridge forwarded a request and lost the answer (a timeout, the
+    /// link gone): it may or may not have been applied.
+    pub fn unanswered(msg: impl Into<String>) -> Self {
+        Self { code: UNANSWERED, message: msg.into() }
+    }
 }
+
+/// The code of `RpcError::unanswered`.
+pub const UNANSWERED: i32 = -32002;
 
 type RpcResult = Result<Value, RpcError>;
 

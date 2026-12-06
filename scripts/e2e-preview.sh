@@ -282,6 +282,11 @@ run("c", "set", "mixer.1.volume", "0.5")
 until(lambda: get("a", "mixer.1.volume") == 0.5 and get("b", "mixer.1.volume") == 0.5)
 fl = lambda d: "conflict" if any(c["key"].startswith("clip:") for c in js(d, "preview")["conflicts"]) else "NO CONFLICT"
 print("ann: %d clip, %s; bob: %d clip, %s; cat: %d clip" % (n("a"), fl("a"), n("b"), fl("b"), n("c")))
+EOF
+check "ann's send of it is refused, and the clip still is not made again" "ann: refused, 1 clip, still previewing" py <<'EOF'
+n = lambda d: len(js(d, "clip", "list", "drums")["tracks"][0]["clips"])
+out = run("a", "preview", "send")
+print("ann: %s, %d clip, %s" % ("refused" if "no longer applies" in out else "NOT REFUSED: " + out, n("a"), "still previewing" if js("a", "preview")["active"] else "NOT PREVIEWING"))
 run("a", "preview", "cancel")
 run("b", "preview", "cancel")
 EOF

@@ -119,12 +119,7 @@ impl Core {
     /// The held values to show: all but a clip's length or name whose
     /// clip someone else removed meanwhile (flagged, not made again).
     fn preview_shown(&self) -> Vec<(String, Value)> {
-        let Some(p) = &self.preview else { return Vec::new() };
-        p.held
-            .iter()
-            .filter(|(k, _)| !(k.starts_with("clip:") && p.base.get(*k).is_some_and(Value::is_null)))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
+        self.preview.as_ref().map(shown_of).unwrap_or_default()
     }
 
     /// After `preview_shared_in`: the held values show again.
@@ -221,6 +216,8 @@ impl Core {
         }
         let base: Vec<(String, Value)> = p.base.clone().into_iter().collect();
         let held: Vec<(String, Value)> = p.held.clone().into_iter().collect();
+        // What shows again if the send is refused (not a removed clip).
+        let shown = shown_of(&p);
         let _ = self.apply_sets(&base, origin);
         let sets = held.iter().map(|(k, v)| PreviewSet { key: k.clone(), value: v.clone() }).collect();
         match self.handle_as(Request::PreviewApply(PreviewApplyParams { sets }), origin, client, user.to_string()) {
@@ -229,7 +226,7 @@ impl Core {
                 Ok(self.preview_info())
             }
             Err(e) => {
-                let _ = self.apply_sets(&held, origin);
+                let _ = self.apply_sets(&shown, origin);
                 self.preview = Some(p);
                 self.preview_emit(origin);
                 Err(e)
@@ -407,9 +404,10 @@ impl Core {
     /// shared ones (from the old `base`), for the journal, undo, and ops.
     pub(super) fn preview_absorb(&mut self, changes: &mut Vec<Change>, by: &str, origin: &str) {
         let Some(p) = &mut self.preview else { return };
-        let mut fix = Vec::new();
+        let mut touched = false;
         for c in changes.iter_mut() {
             let Some(mine) = p.held.get(&c.key).cloned() else { continue };
+            touched = true;
             c.before = p.base.get(&c.key).cloned().unwrap_or(Value::Null);
             p.base.insert(c.key.clone(), c.after.clone());
             if c.after.is_null() && c.key.starts_with("clip:") {
@@ -422,18 +420,15 @@ impl Core {
                 p.base.remove(&c.key);
                 p.conflicts.remove(&c.key);
             } else {
+                // Theirs goes under; the held value shows again when the
+                // request is done (`preview_shared_out`).
                 p.conflicts.insert(c.key.clone(), Some(by.to_string()));
-                fix.push((c.key.clone(), mine));
             }
         }
         changes.retain(|c| c.before != c.after);
-        if fix.is_empty() {
-            return;
+        if touched {
+            self.preview_emit(origin);
         }
-        if let Err(e) = self.apply_sets(&fix, origin) {
-            tracing::warn!("preview: held values did not all show again: {}", e.message);
-        }
-        self.preview_emit(origin);
     }
 
     /// A bridge: a shared change to a held key (an op, or a snapshot).
@@ -469,4 +464,14 @@ impl Core {
     pub(super) fn preview_editing(&self) -> bool {
         self.previewing_edit
     }
+}
+
+/// A preview's held values to show: all but a clip's length or name whose
+/// clip someone else removed meanwhile (flagged, not made again).
+fn shown_of(p: &Preview) -> Vec<(String, Value)> {
+    p.held
+        .iter()
+        .filter(|(k, _)| !(k.starts_with("clip:") && p.base.get(*k).is_some_and(Value::is_null)))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }

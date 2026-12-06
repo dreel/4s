@@ -309,15 +309,15 @@ impl Jam {
         };
         let (tx, rx) = oneshot::channel();
         ctl.send(Ctl::Submit(p, Some(tx))).map_err(|_| RpcError::failed("this daemon left the jam"))?;
-        let unreachable = || RpcError::failed("the jam's authority did not answer in time (is it reachable? see `4s jam`)");
+        let unreachable = || RpcError::unanswered("the jam's authority did not answer in time (is it reachable? see `4s jam`)");
         let r = tokio::time::timeout(ANSWER_WAIT, rx)
             .await
             .map_err(|_| unreachable())?
-            .map_err(|_| RpcError::failed("this daemon left the jam before the authority answered"))??;
+            .map_err(|_| RpcError::unanswered("this daemon left the jam before the authority answered"))??;
         tokio::time::timeout(ANSWER_WAIT, confirmed.wait_for(|s| *s >= r.seq))
             .await
             .map_err(|_| unreachable())?
-            .map_err(|_| RpcError::failed("this daemon left the jam before the change arrived"))?;
+            .map_err(|_| RpcError::unanswered("this daemon left the jam before the change arrived"))?;
         match r.error {
             Some(e) => Err(RpcError { code: e.code, message: e.message }),
             None => Ok(r.result.unwrap_or(Value::Null)),

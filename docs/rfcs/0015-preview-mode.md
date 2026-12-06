@@ -273,7 +273,7 @@ send).
 - A send refused at the authority keeps the preview. While a bridge's
   send is on its way, new edits are refused rather than held, because
   they would be dropped when it ends.
-- Tests: `scripts/e2e-preview.sh` (48 checks, solo and in a jam) and
+- Tests: `scripts/e2e-preview.sh` (49 checks, solo and in a jam) and
   `ui/e2e/preview.spec.ts` (`ui/test-results/preview.png` shows the
   banner with a conflicted knob).
 

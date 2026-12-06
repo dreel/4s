@@ -54,7 +54,8 @@ Events are notifications: `{"jsonrpc": "2.0", "method": "event", "params": {"seq
 
 Missing `params` are treated as `{}`. Error codes: -32700 parse, -32600 invalid
 request, -32601 unknown method, -32602 invalid params, -32000 failed,
--32001 unauthorized.
+-32001 unauthorized, -32002 unanswered (a bridge forwarded the request and
+lost the answer: it may or may not have been applied).
 
 ## API shape
 

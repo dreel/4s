@@ -53,7 +53,8 @@ const REFUSED_PREFIXES = ["session.", "events.", "daemon.", "project.", "history
  * host, or render to a path (the `listen` tool will render to a temporary
  * file instead, RFC 0013 phase B). */
 // Preview mode (RFC 0015) is the player's: the assistant may read it
-// (`preview.status`) but not start, send, or drop it.
+// (`preview.status`) but not start, send, or drop it. `preview.apply` (an
+// ordinary journaled, undoable edit of state keys) stays allowed.
 const REFUSED = ["journal.export", "sample.upload", "render.offline", "preview.begin", "preview.commit", "preview.cancel"];
 
 /**

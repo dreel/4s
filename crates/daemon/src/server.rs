@@ -380,8 +380,7 @@ async fn bridge_preview_commit(
             let _ = c.preview_sending(false);
             // A dropped link or a timeout (not the authority's refusal) may
             // come after it went in.
-            let link = e.message.contains("did not answer") || e.message.contains("left the jam");
-            if !link {
+            if e.code != crate::core::UNANSWERED {
                 return Err(e);
             }
             Err(RpcError { message: format!("{} (the send may still have reached the authority: check the jam before sending again)", e.message), ..e })
