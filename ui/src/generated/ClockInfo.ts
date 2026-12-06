@@ -65,9 +65,14 @@ song_zero: number | null,
  */
 late_changes: number, 
 /**
- * Seconds this daemon's session clock has moved later at once, in
- * all (its engine's first run, a stall over 20 ms): a time it gave
- * before a move is that much less on its clock now. A bridge uses
- * the authority's to keep its older exchanges right.
+ * Seconds this daemon's session clock has moved at once, in all (its
+ * engine's first run, a stall over 20 ms, a move back after a late
+ * callback): a time it gave before a move is that much less on its
+ * clock now. A bridge uses the authority's to keep its older
+ * exchanges right.
  */
-shift: number, };
+shift: number, 
+/**
+ * How many such moves: of two shifts, the one with more is newer.
+ */
+moves: bigint, };

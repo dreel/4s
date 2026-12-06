@@ -348,22 +348,22 @@ impl Core {
     // ---- a bridge ------------------------------------------------------------
 
     /// A `clock.ping` exchange with the authority, whose clock had moved
-    /// `remote_shift` in all (`ClockInfo::shift`).
-    pub fn clock_exchange(&mut self, x: Exchange, remote_shift: f64) {
-        let shifts = crate::clock::Shifts { local: self.timing.clock.shift(), remote: remote_shift };
+    /// `remote_shift` in all after `moves` moves (`ClockInfo::shift`).
+    pub fn clock_exchange(&mut self, x: Exchange, remote_shift: f64, moves: u64) {
+        let shifts = crate::clock::Shifts { local: self.timing.clock.shift(), remote: remote_shift, moves };
         self.timing.sync.add(x, shifts);
     }
 
     /// An authority: its clock moved at once; its bridges hear of it.
-    pub fn clock_shifted(&mut self, shift: f64) {
+    pub fn clock_shifted(&mut self, shift: f64, moves: u64) {
         if self.replica.role == Role::Authority {
-            self.emit("engine", Event::ClockShift { shift });
+            self.emit("engine", Event::ClockShift { shift, moves });
         }
     }
 
     /// A bridge: the authority's clock moved at once (`Event::ClockShift`).
-    pub fn clock_remote_shift(&mut self, shift: f64) {
-        self.timing.sync.set_remote(shift);
+    pub fn clock_remote_shift(&mut self, shift: f64, moves: u64) {
+        self.timing.sync.set_remote(shift, moves);
     }
 
     /// Forget the authority's clock (leaving a jam, or another authority).
@@ -400,6 +400,7 @@ impl Core {
             song_zero: t.song_zero.zip(offset).map(|(z, o)| z + o),
             late_changes: t.late_changes,
             shift: t.clock.shift(),
+            moves: t.clock.moves(),
         }
     }
 
