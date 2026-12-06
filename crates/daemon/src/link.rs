@@ -794,6 +794,11 @@ impl Session<'_> {
                                 }
                                 self.confirmed.send_replace(c.replica_seq());
                             }
+                            Some("clock_shift") => {
+                                if let Some(shift) = event["shift"].as_f64() {
+                                    self.core.lock().unwrap().clock_remote_shift(shift);
+                                }
+                            }
                             Some("replica_hash") if !following => {
                                 let (Some(seq), Some(hash)) = (event["seq"].as_u64(), event["hash"].as_str()) else { continue };
                                 let mut c = self.core.lock().unwrap();
