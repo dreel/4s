@@ -264,8 +264,9 @@ async fn handle_text(
         // A bridge's player: play it at t + D and pass it on to the others.
         Request::PerfEvent(p) if daemon.jam.is_peer(conn.id) => {
             let t = p.t;
-            let late = core.lock().unwrap().perf_remote(p, Some(conn.id));
-            daemon.jam.peer_perf(conn.id, late);
+            if let Some(late) = core.lock().unwrap().perf_remote(p, Some(conn.id)) {
+                daemon.jam.peer_perf(conn.id, late);
+            }
             Ok(json!({ "t": t }))
         }
         // A bridge's player before it follows: not on the jam's clock yet

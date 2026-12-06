@@ -14,6 +14,7 @@ mod devices;
 mod grid;
 mod lanes;
 mod perf;
+pub use perf::Up;
 pub(crate) mod record;
 pub(crate) mod replica;
 mod samples;

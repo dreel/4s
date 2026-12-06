@@ -25,7 +25,7 @@ pass=0
 check() { # check <description> <expected substring> <command...>
   local desc=$1 want=$2; shift 2
   local got; got=$("$@" 2>&1) || true
-  if [[ "$got" == *"$want"* && "$got" != *"Error"* && "$got" != *"Traceback"* ]]; then pass=$((pass + 1)); echo "ok   $desc ($got)";
+  if [[ "$got" == *"$want"* && ( -n "${ERR_OK:-}" || "$got" != *"Error"* ) && "$got" != *"Traceback"* ]]; then pass=$((pass + 1)); echo "ok   $desc ($got)";
   else echo "FAIL $desc"; echo "  wanted: $want"; echo "  got: $got"; exit 1; fi
 }
 start() { # start <daemon> [4sd options...]
@@ -89,6 +89,7 @@ print(", ".join(out))
 check "bob's note plays on the authority and on cat's bridge at t + D" " ok, c " on_time b C4 a c
 check "cat's note, from the slow link, plays on time for the others" " ok, b " on_time c G4 a b
 check "the authority's own note too" " ok, c " on_time a C5 b c
+ERR_OK=1 check "a stamp far from now is refused" "within 10 s of now" on a perf C3 --at 1000000
 check "nobody's notes were late" "none late" py '
 wait(lambda: all(p["events"] >= 6 for p in run("a", "peers")["peers"]), 5)
 ps = run("a", "peers")["peers"]
@@ -158,6 +159,10 @@ start b --join "$URL"
 # sent, so the authority holds it as his (and lets go when he does).
 s b perf E3 --instrument synth --device early
 WAIT=15 check "a note played while a bridge joins reaches the authority as its player's" "bob/early 52" held a
+check "stamped on the authority's clock (not the joining bridge's own)" "stamped on the authority's clock" py '
+p = clock("a")["last_perf"]
+off = clock("a")["now"] - p["t"]
+print(("stamped on the authority'"'"'s clock" if 0 <= off < 10 else "WRONG CLOCK") + f": {off:.3f} s ago")' a
 s b perf E3 --off --instrument synth --device early
 WAIT_NONE=1 check "(and ends there)" "held: none" held a
 start c --join "$URL" --sim-network 30,20,0

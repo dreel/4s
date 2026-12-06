@@ -22,13 +22,20 @@ use std::collections::{BTreeSet, VecDeque};
 
 /// Notes are due at the engine at least this far ahead to play on time.
 const MARGIN: f64 = 0.002;
+/// How far from now a client's stamp may be, in seconds.
+const STAMP_RANGE: f64 = 10.0;
 /// Played events kept waiting for their feedback (for `last_perf`).
 const WAITING: usize = 64;
+
+/// A bridge's player's event on its way up the link, and whether it is
+/// stamped on this daemon's clock (played before the first clock
+/// estimate: the link puts it on the authority's when it sends it).
+pub type Up = (PerfEvent, bool);
 
 #[derive(Default)]
 pub(crate) struct Perf {
     /// A bridge: its link, which sends its players' events up.
-    up: Option<tokio::sync::mpsc::UnboundedSender<PerfEvent>>,
+    up: Option<tokio::sync::mpsc::UnboundedSender<Up>>,
     /// The input being handled: who played it, where, and when.
     src: Option<Source>,
     /// Other players' events played here, and the late ones.
@@ -58,8 +65,18 @@ fn holder(user: &str, device: &str) -> String {
 
 impl Core {
     /// A bridge's link to send its players' events up (none: not a bridge).
-    pub fn set_perf_up(&mut self, up: Option<tokio::sync::mpsc::UnboundedSender<PerfEvent>>) {
+    pub fn set_perf_up(&mut self, up: Option<tokio::sync::mpsc::UnboundedSender<Up>>) {
         self.perf.up = up;
+    }
+
+    /// A bridge's player's event, to send up now: on the authority's clock
+    /// (none if there is no estimate to put it there yet).
+    pub fn perf_stamped(&self, (mut event, local): Up) -> Option<PerfEvent> {
+        if local {
+            let offset = self.clock_offset()?;
+            event.t = event.t.map(|t| t + offset);
+        }
+        Some(event)
     }
 
     /// Others' events played here, and how many were late.
@@ -210,8 +227,9 @@ impl Core {
     fn perf_send(&mut self, event: PerfEvent, origin: &str) {
         match self.replica.role {
             Role::Bridge => {
+                let local = self.clock_offset().is_none();
                 if let Some(up) = &self.perf.up {
-                    let _ = up.send(event);
+                    let _ = up.send((event, local));
                 }
             }
             Role::Authority => self.emit(origin, Event::PerfEvent { event }),
@@ -233,8 +251,14 @@ impl Core {
         if note > 127 {
             return Err(RpcError::invalid("note must be 0..127"));
         }
-        if p.t.is_some_and(|t| !t.is_finite()) {
-            return Err(RpcError::invalid("t is a time in seconds"));
+        if let Some(t) = p.t {
+            // Within a few seconds of now: a stamp far off would hold the
+            // note everywhere and play it elsewhere much later.
+            if !t.is_finite() || (t - self.authority_now()).abs() > STAMP_RANGE {
+                return Err(RpcError::invalid(format!(
+                    "t is when it was played, on the authority's clock, within {STAMP_RANGE} s of now (`4s clock`)"
+                )));
+            }
         }
         let id = match &p.data.instrument {
             Some(id) => self.find_instrument(id)?.id.clone(),
@@ -276,23 +300,20 @@ impl Core {
 
     /// Another player's event: from a bridge (`peer`, on the authority,
     /// which passes it on to the other bridges) or from the authority (on
-    /// a bridge). Plays at `t + D`; true if it arrived too late for that.
-    pub fn perf_remote(&mut self, ev: PerfEvent, peer: Option<u64>) -> bool {
+    /// a bridge). Plays at `t + D`; whether it arrived too late for that
+    /// (none: dropped, it plays nowhere).
+    pub fn perf_remote(&mut self, ev: PerfEvent, peer: Option<u64>) -> Option<bool> {
         // A bridge without a clock estimate yet cannot place it.
-        if self.clock_offset().is_none() {
-            return false;
-        }
+        self.clock_offset()?;
         let (Some(t), Some(note)) = (ev.t, ev.data.note) else {
-            return false;
+            return None;
         };
         let user = ev.user.clone().unwrap_or_default();
         let device = ev.device.clone().unwrap_or_default();
         let holder = holder(&user, &device);
-        let Some(slot) = ev.data.instrument.as_deref().and_then(|i| self.slot_of(i)) else {
-            return false;
-        };
+        let slot = ev.data.instrument.as_deref().and_then(|i| self.slot_of(i))?;
         if note > 127 || !t.is_finite() {
-            return false;
+            return None;
         }
         let offset = self.clock_offset().unwrap_or(0.0);
         let now = self.timing.clock.now();
@@ -309,6 +330,10 @@ impl Core {
             PerfKind::NoteOn => {
                 let velocity = ev.data.velocity.unwrap_or(1.0).clamp(0.0, 1.0);
                 let key = seats::input_key(0, note);
+                // Already held for them (from a catch-up): not again.
+                let again = self.held.iter().any(|h| {
+                    h.remote && h.holder == holder && h.key == key && h.slot == slot
+                });
                 self.held.retain(|h| {
                     !(h.remote && h.holder == holder && h.key == key && h.slot == slot)
                 });
@@ -320,16 +345,18 @@ impl Core {
                     velocity,
                     remote: true,
                 });
-                send(self, Command::NoteFrom { at: from });
-                send(
-                    self,
-                    Command::NoteOn {
-                        slot,
-                        note,
-                        velocity,
-                        gate: false,
-                    },
-                );
+                if !again {
+                    send(self, Command::NoteFrom { at: from });
+                    send(
+                        self,
+                        Command::NoteOn {
+                            slot,
+                            note,
+                            velocity,
+                            gate: false,
+                        },
+                    );
+                }
             }
             PerfKind::NoteOff => {
                 let key = seats::input_key(0, note);
@@ -365,7 +392,7 @@ impl Core {
             self.perf.peers.entry(conn).or_default().insert(holder);
             self.perf_send(ev, &format!("bridge:{conn}"));
         }
-        late
+        Some(late)
     }
 
     /// The engine played a note stamped `from` at session time `time`.
@@ -502,6 +529,11 @@ impl Core {
         }
         for w in want {
             if !self.held.iter().any(|h| same(h, &w)) {
+                // (A note already sounding here is not started twice.)
+                if self.held.iter().any(|h| h.slot == w.slot && h.note == w.note) {
+                    self.held.push(w);
+                    continue;
+                }
                 self.send(Command::NoteOn {
                     slot: w.slot,
                     note: w.note,

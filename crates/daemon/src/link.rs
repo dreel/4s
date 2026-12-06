@@ -354,7 +354,7 @@ async fn run(
     url: String,
     token: Option<String>,
     mut ctl: mpsc::UnboundedReceiver<Ctl>,
-    mut perf: mpsc::UnboundedReceiver<PerfEvent>,
+    mut perf: mpsc::UnboundedReceiver<crate::core::Up>,
     confirmed: watch::Sender<u64>,
     status: Arc<Mutex<LinkStatus>>,
     sim: Option<SimNet>,
@@ -540,7 +540,7 @@ impl Session<'_> {
         url: &str,
         token: Option<&str>,
         ctl: &mut mpsc::UnboundedReceiver<Ctl>,
-        perf: &mut mpsc::UnboundedReceiver<PerfEvent>,
+        perf: &mut mpsc::UnboundedReceiver<crate::core::Up>,
         backoff: &mut Duration,
     ) -> Result<(), String> {
         let (ws, _) = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(url))
@@ -571,7 +571,7 @@ impl Session<'_> {
         let mut following = true;
         // Ops that arrive before the follow is answered wait for it.
         let mut early: Vec<ReplicaOp> = Vec::new();
-        let mut held_back: Vec<PerfEvent> = Vec::new();
+        let mut held_back: Vec<crate::core::Up> = Vec::new();
         // Others' events that arrive before the follow is answered.
         let mut early_perf: Vec<PerfEvent> = Vec::new();
         // Requests not yet answered go again: the authority runs an op once.
@@ -657,8 +657,10 @@ impl Session<'_> {
                                     for ev in early_perf.drain(..) {
                                         c.perf_remote(ev, None);
                                     }
-                                    for ev in held_back.drain(..) {
-                                        ob.call("perf.event", serde_json::to_value(ev).unwrap(), Pending::Perf);
+                                    for up in held_back.drain(..) {
+                                        if let Some(ev) = c.perf_stamped(up) {
+                                            ob.call("perf.event", serde_json::to_value(ev).unwrap(), Pending::Perf);
+                                        }
                                     }
                                 }
                                 if !caught {
@@ -764,10 +766,10 @@ impl Session<'_> {
                 }
                 // Held back while it catches up (the authority takes a
                 // bridge's events once it follows), then sent in order.
-                Some(ev) = perf.recv() => {
+                Some(up) = perf.recv() => {
                     if following {
-                        held_back.push(ev);
-                    } else {
+                        held_back.push(up);
+                    } else if let Some(ev) = self.core.lock().unwrap().perf_stamped(up) {
                         ob.call("perf.event", serde_json::to_value(ev).unwrap(), Pending::Perf);
                     }
                 }
