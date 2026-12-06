@@ -407,7 +407,7 @@ fn follow(
     let r = r?;
     let (rx, _) = c.subscribe();
     drop(c);
-    let types = vec!["replica_op".to_string(), "replica_hash".to_string(), "perf_event".to_string()];
+    let types = vec!["replica_op".to_string(), "replica_hash".to_string(), "perf_event".to_string(), "clock_shift".to_string()];
     // Not its own performance back.
     conn.subscription = Some(forward_events_but(rx, Some(types), tx, Some(format!("bridge:{}", conn.id))));
     if r.snapshot.is_some() {
