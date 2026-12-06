@@ -17,6 +17,7 @@ mod lanes;
 mod perf;
 pub use blobs::{DEFAULT_BLOB_CACHE_MB, mb};
 pub use perf::Up;
+pub(crate) mod preview;
 pub(crate) mod record;
 pub(crate) mod replica;
 mod samples;
@@ -62,7 +63,15 @@ impl RpcError {
     pub fn failed(msg: impl Into<String>) -> Self {
         Self { code: -32000, message: msg.into() }
     }
+    /// A bridge forwarded a request and lost the answer (a timeout, the
+    /// link gone): it may or may not have been applied.
+    pub fn unanswered(msg: impl Into<String>) -> Self {
+        Self { code: UNANSWERED, message: msg.into() }
+    }
 }
+
+/// The code of `RpcError::unanswered`.
+pub const UNANSWERED: i32 = -32002;
 
 type RpcResult = Result<Value, RpcError>;
 
@@ -162,6 +171,10 @@ pub struct Core {
     /// A journaled request is being handled: changes made now are part of
     /// its entry (see `journaled`).
     in_request: bool,
+    /// Preview mode (RFC 0015): the edits held back, and whether one is
+    /// being made now (its moves are not sent as performance).
+    preview: Option<preview::Preview>,
+    previewing_edit: bool,
     /// Open undo groups (`history.group_begin`) by connection (`conn:<id>`).
     groups: HashMap<String, UndoGroup>,
     controller: Controller,
@@ -276,6 +289,8 @@ impl Core {
             record: RecordSettings::default(),
             take: None,
             in_request: false,
+            preview: None,
+            previewing_edit: false,
             groups: HashMap::new(),
             controller: Controller::default(),
             controller_sent: None,
@@ -314,8 +329,15 @@ impl Core {
 
     /// Start a history segment at the current state (see `journal.export`).
     fn start_segment(&mut self) {
+        let base = self.with_shared(|c| c.to_project_file());
+        self.start_segment_at(base);
+    }
+
+    /// Start a history segment at `base`, the shared state (a snapshot
+    /// just loaded, before a preview's held values show again).
+    fn start_segment_at(&mut self, base: ProjectFile) {
         self.segment_seq = self.journal.seq();
-        self.segment_base = self.to_project_file();
+        self.segment_base = base;
         self.journal.push_segment(&self.segment_base, unix_time());
     }
 
@@ -1956,7 +1978,9 @@ impl Core {
             ),
         };
         std::fs::create_dir_all(&bundle).map_err(|e| RpcError::failed(format!("create {}: {e}", bundle.display())))?;
-        let mut project = self.to_project_file();
+        // In preview, the shared state (the held edits are not the
+        // project's until they are sent).
+        let mut project = self.with_shared(|c| c.to_project_file());
         // Samples go inside the bundle, so it moves between machines whole.
         self.bundle_samples(&bundle, &mut project)?;
         let json = project_to_json(&project);
@@ -2102,10 +2126,15 @@ impl Core {
             });
         };
         let context = self.journal_context(client);
+        let shared = self.preview_shared_in();
         let before = self.doc();
         let mut skipped = plan.skipped;
         let applied = self.apply_sets(&plan.sets, origin);
-        let changes = journal::diff(&before, &self.doc());
+        let mut changes = journal::diff(&before, &self.doc());
+        self.preview_absorb(&mut changes, user, origin);
+        if shared {
+            self.preview_shared_out();
+        }
         let method = if redo { "history.redo" } else { "history.undo" };
         let entry = |seq: u64, changes: Vec<Change>, error: Option<String>| JournalEntry {
             seq,
@@ -2482,6 +2511,15 @@ impl Core {
     /// connection (`conn:<id>`) and holds the notes it starts; `user` owns
     /// the change in the undo history (None: the host user).
     pub fn handle(&mut self, req: Request, origin: &str, client: &str, user: Option<&str>) -> RpcResult {
+        // Preview mode (RFC 0015): this daemon's clients' edits are held.
+        match self.preview_route(&req, client) {
+            preview::PreviewRoute::Pass => {}
+            preview::PreviewRoute::Hold => {
+                let user = user.map(str::to_string).unwrap_or_else(|| self.host_user.clone());
+                return self.preview_edit(req, origin, client, &user);
+            }
+            preview::PreviewRoute::Refuse(why) => return Err(RpcError::failed(why)),
+        }
         // A bridge's edits are the authority's to make (the server sends
         // them there); this stops the rest, e.g. MIDI that edits.
         if self.replica.role == Role::Bridge {
@@ -2568,16 +2606,34 @@ impl Core {
         // A project load or new replaces everything and starts a fresh history.
         let fresh = matches!(req, Request::ProjectNew(_) | Request::ProjectLoad(_) | Request::ProjectImport(_));
         let context = self.journal_context(client);
-        let before = (!fresh && self.changes_doc(&req, client)).then(|| self.doc());
+        let changes_doc = !fresh && self.changes_doc(&req, client);
+        // In preview, the request runs on the shared state (RFC 0015).
+        let shared = changes_doc && self.preview_shared_in();
+        let before = changes_doc.then(|| self.doc());
         // Taken first, so a segment this request starts begins after it.
         let seq = self.journal.next_seq();
         self.in_request = before.is_some();
+        // A new project: a preview of the old one ends with it (RFC 0015),
+        // or stays if the request fails.
+        let previewed = if fresh { self.preview.take() } else { None };
         let result = match failed {
             Some(e) => Err(e),
             None => self.dispatch(req, origin, client, &user),
         };
         self.in_request = false;
-        let changes = before.map(|b| journal::diff(&b, &self.doc())).unwrap_or_default();
+        let mut changes = before.map(|b| journal::diff(&b, &self.doc())).unwrap_or_default();
+        // In preview, another player's change to a held key: its shared
+        // value is what changed (the held one keeps showing).
+        self.preview_absorb(&mut changes, &user, origin);
+        if shared {
+            self.preview_shared_out();
+        }
+        if let Some(p) = previewed {
+            self.preview = Some(p);
+            if result.is_ok() {
+                self.preview_drop(origin);
+            }
+        }
         if fresh && result.is_ok() {
             for u in self.history.clear() {
                 self.emit_history(&u, origin);
@@ -2633,9 +2689,14 @@ impl Core {
             return f(self);
         }
         let context = self.journal_context(client);
+        let shared = self.preview_shared_in();
         let before = self.doc();
         let result = f(self);
-        let changes = journal::diff(&before, &self.doc());
+        let mut changes = journal::diff(&before, &self.doc());
+        self.preview_absorb(&mut changes, user, origin);
+        if shared {
+            self.preview_shared_out();
+        }
         let seq = self.journal.next_seq();
         if !changes.is_empty() {
             let was = self.history.summary(user);
@@ -2883,6 +2944,12 @@ impl Core {
             Request::ClockPing(p) => ok(self.clock_info(p.sent, self.timing.clock.now())),
             Request::PerfEvent(p) => ok(self.perf_event(p, origin, client, Some(user))?),
             Request::JamDelay(p) => ok(self.set_jam_delay(p.ms)?),
+            Request::PreviewBegin(_) => ok(self.preview_begin(user, origin)?),
+            Request::PreviewStatus(_) => ok(self.preview_info()),
+            Request::PreviewCancel(_) => ok(self.preview_cancel(origin)?),
+            // (A bridge's send is the server's: it waits for its op.)
+            Request::PreviewCommit(_) => ok(self.preview_commit_here(origin, client, user)?),
+            Request::PreviewApply(p) => ok(self.preview_apply(p, origin)?),
             Request::HistoryUndo(_)
             | Request::HistoryRedo(_)
             | Request::HistoryGet(_)

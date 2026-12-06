@@ -28,6 +28,9 @@ export function ParamKnob({
   const info = useApp((s) => s.registry.find((p) => p.path === path));
   const mapping = useApp((s) => s.mapping);
   const routed = useApp((s) => s.snapshot?.graph.mod_routes.some((r) => r.target === path) ?? false);
+  // Preview mode (RFC 0015): held here, and changed meanwhile by others.
+  const held = useApp((s) => s.preview.held.includes(`param:${path}`));
+  const conflict = useApp((s) => s.preview.conflicts.find((c) => c.key === `param:${path}`));
   const [min, max] = range(info);
   // Map mode (RFC 0010): a press on a continuous knob routes the waiting
   // modulator output to it instead of turning it.
@@ -49,9 +52,12 @@ export function ParamKnob({
   );
   return (
     <div
-      className={`rounded transition-colors ${mappable ? "outline outline-1 outline-sky-400 cursor-crosshair" : ""} ${routed ? "shadow-[0_0_0_1px_rgba(56,189,248,0.5)]" : ""} ${rolledBack ? "bg-red-500/30" : ""}`}
+      className={`rounded transition-colors ${mappable ? "outline outline-1 outline-sky-400 cursor-crosshair" : ""} ${routed ? "shadow-[0_0_0_1px_rgba(56,189,248,0.5)]" : ""} ${rolledBack ? "bg-red-500/30" : ""} ${conflict ? "bg-orange-500/25 outline outline-1 outline-orange-400" : held ? "bg-amber-500/15 outline outline-1 outline-dashed outline-amber-400/70" : ""}`}
       data-routed={routed}
       data-rolled-back={rolledBack}
+      data-held={held}
+      data-conflicted={!!conflict}
+      title={conflict ? `held in preview; ${conflict.by ?? "someone"} set it to ${JSON.stringify(conflict.value)} meanwhile` : held ? "held in preview (not sent)" : undefined}
       onPointerDownCapture={
         mappable
           ? (e) => {

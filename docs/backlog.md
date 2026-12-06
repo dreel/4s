@@ -111,6 +111,16 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Follow-ups
 
+- (2026-12-06, #79 gate review, left for later) (1) `preview.begin`,
+  `commit`, and `cancel` are in `read_only()` to skip journaling, and
+  `read_only_methods` is exported; a separate predicate would keep
+  "cannot change state" true. (2) `preview.apply` takes a `clip:` key set
+  to `null`, which removes the clip: refuse it or document it. (3)
+  `routed` in `server.rs` carries a handled result through `Err`; a small
+  enum would read plainly. (4) `scripts/e2e-preview.sh` has no MIDI-input
+  cases (a mapped CC held, MIDI learn refused, a Block launch live);
+  `virtual_block` could cover them. (5) The RFC 0015 leftovers entry
+  below is one long paragraph; split it into a list.
 - (2026-12-06, #77 gate review, left for later) (1) A bridge client's
   `sampler.load` copies any readable file into the blob cache and sends
   it before anything checks it is audio; decode-check on the bridge
@@ -222,6 +232,32 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
   inserted: another blob arriving before the load's op lands can evict
   it if the cache is over its cap, and the bridge then fetches back what
   it just sent (protect blobs in flight until their op lands).
+- (2026-12-05, RFC 0015) preview mode, leftovers: (1) held and
+  conflicted marks are on parameter knobs only; steps, notes, lanes, and
+  faders show only in the banner's counts. (2) Undo inside preview
+  (taking back one held edit) is refused; cancel or set again. (3)
+  Structural edits (adds, removes) are refused in preview; holding them
+  would need ids allocated at send time. (4) Preview is per daemon: two
+  apps on one bridge preview together. (5) An authority in preview
+  swaps the held keys to their shared values and back around every
+  other player's state-changing request, and around a save or a
+  snapshot for a joining bridge (`preview_shared_in`/`out`,
+  `with_shared`): two `apply_sets` passes, so its engine and its own
+  clients see the held keys flick to the shared value and back (a
+  possible short blip in the sound). Skipping keys that end where they
+  started, or writing from a copy of the doc, would avoid it. (6) A recording cannot start in preview, and preview
+  cannot start while recording. (7) `scripts/e2e-preview.sh` does not
+  cover MIDI input in preview (a mapped edit held, MIDI learn refused, a
+  Block-press launch still live) or a held note or lane whose clip was
+  removed; `virtual_block` or `4s midi send` could. (8) A bridge's send
+  ends whatever preview is on when its answer comes: if a new project
+  ended the sending one and the player began another meanwhile, the new
+  one is ended too (give a preview an id and end only that one). (9) A
+  held batch is not all or nothing: a failing item leaves the items
+  before it held (put back the changed keys on an error). (10) On an
+  authority, a launch from a Block press in preview runs, is put back,
+  and runs again through `handle_as`: its clients see the launch twice
+  (keep it and journal it instead).
 - (2026-12-05, #75 and #76 gate reviews, left for later) (1) A rollback
   settled inside `replica_apply` is journaled twice: in the
   `replica.rollback` entry and in the op entry's `changes` (take the op's

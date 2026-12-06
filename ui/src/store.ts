@@ -7,6 +7,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { EventEnvelope } from "./generated/EventEnvelope";
 import type { HistoryStepResult } from "./generated/HistoryStepResult";
 import type { ParamInfo } from "./generated/ParamInfo";
+import type { PreviewInfo } from "./generated/PreviewInfo";
 import type { InstrumentPattern } from "./generated/InstrumentPattern";
 import type { TakeNote } from "./generated/TakeNote";
 import type { Seat } from "./generated/Seat";
@@ -33,7 +34,11 @@ export type AppState = {
   device: string | null;
   /** A modulator output waiting for a knob to map it to (view state). */
   mapping: string | null;
+  /** Preview mode (RFC 0015): what this daemon holds back from the jam. */
+  preview: PreviewInfo;
 };
+
+const NO_PREVIEW: PreviewInfo = { active: false, since: null, user: null, held: [], conflicts: [] };
 
 export type History = {
   user: string | null;
@@ -107,6 +112,7 @@ export const app = new Store<AppState>({
   history: NO_HISTORY,
   device: null,
   mapping: null,
+  preview: NO_PREVIEW,
 });
 export const live = new Store<LiveState>({
   channels: {},
@@ -196,16 +202,18 @@ const UI_EVENTS: EventEnvelope["event"]["type"][] = [
   "history",
   "reset",
   "rollback",
+  "preview",
 ];
 
 async function resync() {
   // Subscribe first and buffer, then fetch the snapshot, then replay any
   // buffered events newer than it. Nothing is missed or applied twice.
   if (!buffered) buffered = [];
-  const [registry, snapshot, h] = await Promise.all([
+  const [registry, snapshot, h, preview] = await Promise.all([
     client.call("param.list", { prefix: null }),
     client.call("state.get", {}),
     client.call("history.get", {}),
+    client.call("preview.status", {}),
   ]);
   const pending = buffered;
   buffered = null;
@@ -216,7 +224,7 @@ async function resync() {
     undoCount: h.undo.length,
     redoCount: h.redo.length,
   };
-  app.set({ registry: registry.params, snapshot, history });
+  app.set({ registry: registry.params, snapshot, history, preview });
   // No seat after a (re)connect or a project load: ask.
   if (!mySeat(app.state)) app.set({ choosingSeat: true });
   // Take notes come only as events: whatever was missed is stale.
@@ -285,6 +293,9 @@ function apply(env: EventEnvelope) {
       live.set({ rolledBack, rollback: { text: `${r.method} by ${r.user} rolled back (${why})`, at: now } });
       return;
     }
+    case "preview":
+      app.set({ preview: ev.info });
+      return;
     case "midi_in":
     case "journal":
       return;

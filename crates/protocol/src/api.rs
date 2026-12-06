@@ -204,6 +204,17 @@ pub struct ReplicaInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct PreviewApplyParams {
+    pub sets: Vec<PreviewSet>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct PreviewApplyResult {
+    /// The keys whose value changed.
+    pub changed: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 pub struct ReplicaHoldParams {
     /// Hold (true) or release (false).
     pub on: bool,
@@ -380,6 +391,10 @@ pub struct ReplicaSnapshot {
     pub clock: Option<ReplicaClock>,
     /// The bridges following the authority.
     pub peers: Vec<Peer>,
+    /// How many times the authority's project was replaced this epoch: a
+    /// bridge's preview of an earlier one ends (RFC 0015).
+    #[serde(default)]
+    pub generation: u64,
 }
 
 /// A request a bridge forwards for one of its own clients.
@@ -2001,6 +2016,21 @@ api! {
     ReplicaPing = "replica.ping" (ReplicaPingParams) -> Empty;
     /// The bridges in this jam: who, where they sit, and their RTT.
     SessionPeers = "session.peers" (Empty) -> PeersResult;
+
+    /// Preview mode (RFC 0015): this daemon's clients' edits apply here
+    /// but are held, not sent or journaled, until `preview.commit`.
+    PreviewBegin = "preview.begin" (Empty) -> PreviewInfo;
+    /// What preview holds, and which held keys others changed meanwhile.
+    PreviewStatus = "preview.status" (Empty) -> PreviewInfo;
+    /// Send every held edit as one `preview.apply` (one change, one undo
+    /// step), then end preview. Refused as a whole if a key no longer
+    /// applies; preview then stays as it was.
+    PreviewCommit = "preview.commit" (Empty) -> PreviewInfo;
+    /// Drop the held edits (show the shared values again) and end preview.
+    PreviewCancel = "preview.cancel" (Empty) -> PreviewInfo;
+    /// Set state keys as one change and one undo step, all or nothing:
+    /// what a preview's send becomes (and what the journal records).
+    PreviewApply = "preview.apply" (PreviewApplyParams) -> PreviewApplyResult;
     /// This daemon's session clock; on a bridge, its estimate of the
     /// authority's (offset, RTT) and how it keeps the beat. A bridge's
     /// link calls it on the authority with `sent` to time the exchange.
@@ -2045,7 +2075,13 @@ impl Method {
             // (journaled when it runs), so this list is no allow-list for
             // it (the assistant refuses `replica.*`).
             | ReplicaStatus | ReplicaJoin | ReplicaLeave | ReplicaResync | ReplicaHold | ReplicaFollow | ReplicaSubmit
-            | ReplicaPing | SessionPeers | ClockPing | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop | BlobGet => true,
+            | ReplicaPing | SessionPeers
+            // This daemon's own mode, not project state: not journaled
+            // themselves (a send is journaled as the `preview.apply` it
+            // becomes), which is all read-only means here. The assistant
+            // refuses all but `preview.status` by name (schema.cjs).
+            | PreviewBegin | PreviewStatus | PreviewCommit | PreviewCancel
+            | ClockPing | SeatList | ClipGet | MidiModels | SongGet | StepGet | DeviceTypes | DeviceList | SamplerGet | SampleInfo | SamplePeaks | SampleAnalyze | SampleUpload | SamplePlay | SampleStop | BlobGet => true,
             ParamSet | TransportPlay | TransportStop | TransportRecord | TransportLocate | ClipNew
             | ClipDuplicate | ClipRename | ClipDelete | ClipSelect | ClipLaunch | SongPlace | SongRemove
             | SongMove | SongBack
@@ -2058,7 +2094,7 @@ impl Method {
             | ProjectSave | ProjectLoad | ProjectImport | MidiRename | MidiSetSeat | MidiInput
             | SeatClaim | SeatCreate | SeatLeave | SeatRemove | SeatFocus | SeatPage | SeatBind
             | SeatUnbind | SeatMapCc | SeatUnmapCc | SeatLearnCc | SeatFollowKnobs | ClipSet | ClipAdd
-            | ClipRemove | ClipUpdate | ClipLength | ClipClear | ClipQuantize | ClipLaneSet | ClipLaneRemove | SeatApplyLayout | StepSet | DeviceAdd | DeviceRemove | DeviceMove | ModRoute | ModUnroute | SamplerLoad | SamplerClear | JamDelay | PerfEvent => false,
+            | ClipRemove | ClipUpdate | ClipLength | ClipClear | ClipQuantize | ClipLaneSet | ClipLaneRemove | SeatApplyLayout | StepSet | DeviceAdd | DeviceRemove | DeviceMove | ModRoute | ModUnroute | SamplerLoad | SamplerClear | JamDelay | PerfEvent | PreviewApply => false,
         }
     }
 
@@ -2107,6 +2143,11 @@ impl Method {
                 | SessionPeers
                 | ClockPing
                 | JamDelay
+                | PreviewBegin
+                | PreviewStatus
+                | PreviewCommit
+                | PreviewCancel
+                | PreviewApply
                 // Played at once, and sent on to the jam as it happens.
                 | PerfEvent
         )

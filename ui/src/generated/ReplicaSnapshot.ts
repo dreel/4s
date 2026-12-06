@@ -16,4 +16,9 @@ clock: ReplicaClock | null,
 /**
  * The bridges following the authority.
  */
-peers: Array<Peer>, };
+peers: Array<Peer>, 
+/**
+ * How many times the authority's project was replaced this epoch: a
+ * bridge's preview of an earlier one ends (RFC 0015).
+ */
+generation: bigint, };

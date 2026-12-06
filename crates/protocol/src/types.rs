@@ -1147,6 +1147,46 @@ pub enum Event {
     /// authority refused it): the bridge now shows the authority's. The
     /// UI flashes the controls of `keys`.
     Rollback { rollback: Rollback },
+    /// Preview mode (RFC 0015) began, held another key, saw a conflict,
+    /// or ended.
+    Preview { info: PreviewInfo },
+}
+
+/// Preview mode (RFC 0015): the edits this daemon holds back from the
+/// others until they are sent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct PreviewInfo {
+    pub active: bool,
+    /// When it began (Unix seconds), and who began it.
+    #[serde(default)]
+    pub since: Option<f64>,
+    #[serde(default)]
+    pub user: Option<String>,
+    /// The state keys held: edited here, not sent.
+    #[serde(default)]
+    pub held: Vec<String>,
+    /// Held keys whose shared value changed since they were held.
+    #[serde(default)]
+    pub conflicts: Vec<PreviewConflict>,
+}
+
+/// A held key someone else changed meanwhile: who, and the shared value
+/// now (what a cancel would show; a send replaces it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct PreviewConflict {
+    pub key: String,
+    #[serde(default)]
+    pub by: Option<String>,
+    #[ts(type = "unknown")]
+    pub value: serde_json::Value,
+}
+
+/// A state key and the value to give it (`null`: absent, or the default).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct PreviewSet {
+    pub key: String,
+    #[ts(type = "unknown")]
+    pub value: serde_json::Value,
 }
 
 /// One rolled-back optimistic edit on a bridge (RFC 0014, phase 4).
@@ -1212,6 +1252,7 @@ impl Event {
             Event::ClockShift { .. } => "clock_shift",
             Event::Lagged { .. } => "lagged",
             Event::Rollback { .. } => "rollback",
+            Event::Preview { .. } => "preview",
         }
     }
 }

@@ -114,6 +114,23 @@ sample, that a bridge whose engine runs at 44.1 kHz (the others at 48)
 plays them and agrees on the hash, regions in it, and that a save writes hashes (format 9) and a format-8 bundle
 is hashed as it loads.
 
+`scripts/e2e-preview.sh` (RFC 0015) checks preview mode solo and in a
+jam. Held edits change the render where they are made, and nothing else:
+the journal, the other replicas' state and renders, and the jam's hashes
+stay as they were. Others' edits still arrive, and one to a held key is
+flagged as a conflict while the held value stays. A note played in
+preview is held on the authority. A send is one journal entry and one
+undo step (the undo takes all of it back, bit for bit), and everyone then
+renders what the sender heard. A cancel restores the shared state. A
+send whose instrument was removed meanwhile is refused whole and keeps
+the preview. An authority in preview holds its own edits, a bridge's step toggle
+there acts on the shared step (not the held accent), and a bridge
+that joins then gets the shared state. A new project, made on a bridge
+or the authority, ends a preview anywhere with nothing of it kept, also
+on a bridge whose link was held meanwhile, and so does an authority
+restart. `ui/e2e/preview.spec.ts` drives the
+banner, a held and then conflicted knob, send, and cancel in the app.
+
 No jam check reads inside a timing window: a CI runner is slow and
 uneven, and a check that needs an edit still in flight (or another's op
 not yet arrived) holds the bridge's link while it looks (`4s jam hold`,

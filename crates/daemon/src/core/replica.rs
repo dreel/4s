@@ -74,6 +74,11 @@ pub(crate) struct Replica {
     id_prefix: String,
     predicted: u64,
     rollbacks: u32,
+    /// An authority: how many times the project was replaced this epoch
+    /// (a new, loaded, or imported one). A bridge: the epoch and count of
+    /// the project it last loaded (a preview of another ends, RFC 0015).
+    project: u64,
+    loaded: Option<(String, u64)>,
 }
 
 /// An edit a bridge shows before the authority ordered it.
@@ -115,6 +120,8 @@ impl Replica {
             id_prefix: String::new(),
             predicted: 0,
             rollbacks: 0,
+            project: 0,
+            loaded: None,
         }
     }
 }
@@ -175,7 +182,7 @@ fn predictable(m: Method) -> bool {
 
 /// Keys an edit shown first can hold (the transport and the jam's own
 /// settings come only from the authority).
-fn overlaid(key: &str) -> bool {
+pub(super) fn overlaid(key: &str) -> bool {
     !(key.starts_with("transport:") || key.starts_with("jam:") || key == "param:transport.tempo")
 }
 
@@ -239,7 +246,7 @@ impl Core {
             url: None,
             connected: r.role == Role::Authority,
             seq: if r.role == Role::Authority && !r.replicating { self.journal.seq() } else { r.seq },
-            hash: if r.role == Role::Bridge && r.snapshots > 0 { hash_of(&self.checked_doc()) } else { hash_of(&self.replica_doc()) },
+            hash: if r.role == Role::Bridge && r.snapshots > 0 { hash_of(&self.checked_doc()) } else { hash_of(&self.shared_doc()) },
             checked: r.checked.map(|c| c.0),
             agree: r.checked.map(|c| c.1),
             pending: 0,
@@ -277,7 +284,7 @@ impl Core {
             return;
         }
         let fresh = matches!(entry.method.as_str(), "project.new" | "project.load" | "project.import") && entry.error.is_none();
-        let now = self.replica_doc();
+        let now = self.shared_doc();
         let changes = if fresh { Vec::new() } else { journal::diff(&self.replica.sent, &now) };
         // A timed change goes even with no keys (a restart while playing).
         if changes.is_empty() && !fresh && timing.is_none() {
@@ -286,6 +293,9 @@ impl Core {
         // A moving knob's op waits for the gesture's end (`perf_tick`).
         if !fresh && timing.is_none() && changes.iter().all(|c| self.perf_gesture_key(&c.key)) {
             return;
+        }
+        if fresh {
+            self.replica.project += 1;
         }
         let op = ReplicaOp {
             seq: entry.seq,
@@ -312,7 +322,7 @@ impl Core {
         if seq <= self.replica.seq {
             return;
         }
-        let now = self.replica_doc();
+        let now = self.shared_doc();
         let changes = journal::diff(&self.replica.sent, &now);
         if changes.is_empty() {
             return;
@@ -359,16 +369,18 @@ impl Core {
             }),
             _ => None,
         };
-        let now = self.replica_doc();
+        let now = self.shared_doc();
         let (snapshot, hash) = match ops {
             Some(_) => (None, hash_of(&self.replica.sent)),
             None => (
                 Some(ReplicaSnapshot {
-                    project: self.to_project_file(),
+                    // In preview, the shared state (RFC 0015).
+                    project: self.with_shared(|c| c.to_project_file()),
                     playing: self.playing,
                     locate: self.locate,
                     clock: Some(self.replica_clock()),
                     peers,
+                    generation: self.replica.project,
                 }),
                 hash_of(&now),
             ),
@@ -381,7 +393,7 @@ impl Core {
     fn replica_start(&mut self) {
         if !self.replica.replicating {
             self.replica.replicating = true;
-            self.replica.sent = self.replica_doc();
+            self.replica.sent = self.shared_doc();
             self.replica.seq = self.journal.seq();
         }
     }
@@ -393,7 +405,7 @@ impl Core {
         if self.replica.role != Role::Authority || !self.replica.replicating {
             return;
         }
-        if self.replica_doc() != self.replica.sent {
+        if self.shared_doc() != self.replica.sent {
             return;
         }
         let (seq, hash) = (self.replica.seq, hash_of(&self.replica.sent));
@@ -628,6 +640,14 @@ impl Core {
         }
         let caught = match r.snapshot {
             Some(snap) => {
+                // Another project than the one this bridge had (replaced
+                // while its link was down, or a restarted authority): a
+                // preview of the old one ends with nothing kept.
+                let this = (r.epoch.clone(), snap.generation);
+                if self.replica.loaded.as_ref().is_some_and(|l| *l != this) {
+                    self.preview_drop(origin);
+                }
+                self.replica.loaded = Some(this);
                 self.replica_load(snap, r.seq, &r.hash, origin);
                 self.replica.followed = Some(r.epoch);
                 true
@@ -671,7 +691,11 @@ impl Core {
         for u in self.history.clear() {
             self.emit_history(&u, origin);
         }
-        self.start_segment();
+        // The state is the snapshot's here: a preview's held values show
+        // again below (`with_shared` would put its old shared values and
+        // its held ones over the new state).
+        let base = self.to_project_file();
+        self.start_segment_at(base);
         self.project = ProjectInfo { path: None, dirty: false };
         let info = self.project.clone();
         self.emit(origin, Event::Project { info });
@@ -694,6 +718,15 @@ impl Core {
         let sets: Vec<(String, Value)> = self.replica.overlay.iter().flat_map(|p| p.sets.iter().cloned()).collect();
         if !sets.is_empty() {
             let _ = self.apply_sets(&sets, origin);
+        }
+        // So does a preview's held edits (RFC 0015), flagged where the
+        // shared value moved.
+        if self.previewing() {
+            for k in self.preview_keys() {
+                let v = self.replica.confirmed.get(&k).cloned().unwrap_or(Value::Null);
+                self.preview_shared(&k, &v, None);
+            }
+            self.preview_show_again(origin);
         }
         self.replica_settle_answered(origin);
         let context = self.journal_context("");
@@ -724,7 +757,12 @@ impl Core {
         if op.seq <= self.replica.seq {
             return true;
         }
-        if op.prev != self.replica.seq || op.resync {
+        if op.resync {
+            // A new project: a preview of the old one ends (RFC 0015).
+            self.preview_drop(origin);
+            return false;
+        }
+        if op.prev != self.replica.seq {
             return false;
         }
         let before = self.doc();
@@ -732,7 +770,8 @@ impl Core {
         let mut sets = Vec::new();
         // The authority's state takes every key; what shows here keeps
         // this bridge's edits in flight on top.
-        let held = self.overlay_keys(0);
+        let held = self.held_keys();
+        let mut previewed = Vec::new();
         for c in &op.changes {
             let r = &mut self.replica;
             if c.after.is_null() {
@@ -747,7 +786,16 @@ impl Core {
                 "jam:delay" => self.timing.delay = c.after.as_f64().map_or(timing::DEFAULT_DELAY, |ms| ms / 1000.0),
                 // A knob in a gesture here: its moves bring it there.
                 k if self.perf_keeps_key(k) => {}
-                k if held.contains(k) => {}
+                k if held.contains(k) => {
+                    if self.preview_holds(k) {
+                        previewed.push((c.key.clone(), c.after.clone()));
+                        // A held clip's length or name whose clip was
+                        // removed: it goes here too (flagged, not kept).
+                        if k.starts_with("clip:") && c.after.is_null() {
+                            sets.push((c.key.clone(), Value::Null));
+                        }
+                    }
+                }
                 k => {
                     tempo |= k == "param:transport.tempo";
                     sets.push((c.key.clone(), c.after.clone()));
@@ -765,6 +813,14 @@ impl Core {
         }
         if let Some(t) = op.timing {
             self.timing_from_op(&t, tempo);
+        }
+        // Preview (RFC 0015): a held key keeps showing the player's value;
+        // the shared one goes under it, flagged.
+        if !previewed.is_empty() {
+            for (k, v) in &previewed {
+                self.preview_shared(k, v, Some(&op.user));
+            }
+            self.preview_emit(origin);
         }
         match self.apply_sets(&sets, origin) {
             Ok(skipped) if !skipped.is_empty() => tracing::warn!("jam op {}: could not set {}", op.seq, skipped.join(", ")),
@@ -846,13 +902,42 @@ impl Core {
     /// snapshot puts it right.
     fn checked_doc(&self) -> Doc {
         let mut d = self.replica_doc();
-        for k in self.overlay_keys(0) {
+        for k in self.held_keys() {
             match self.replica.confirmed.get(&k) {
                 Some(v) => d.insert(k, v.clone()),
                 None => d.remove(&k),
             };
         }
         d
+    }
+
+    /// Keys shown here that are not the authority's: edits in flight, and
+    /// a preview's held edits (RFC 0015).
+    fn held_keys(&self) -> HashSet<String> {
+        let mut keys = self.overlay_keys(0);
+        keys.extend(self.preview_keys());
+        keys
+    }
+
+    /// An authority's shared state: what it replicates and hashes (in
+    /// preview, held keys show their shared values).
+    pub(super) fn shared_doc(&self) -> Doc {
+        let mut d = self.replica_doc();
+        self.preview_mask(&mut d);
+        d
+    }
+
+    /// A bridge has had a snapshot (it can show edits first, or preview).
+    pub(super) fn replica_caught_up_once(&self) -> bool {
+        self.replica.snapshots > 0
+    }
+
+    pub(super) fn replica_capture_begin(&mut self) {
+        self.replica.capture = Some(Vec::new());
+    }
+
+    pub(super) fn replica_capture_take(&mut self) -> Vec<Request> {
+        self.replica.capture.take().unwrap_or_default()
     }
 
     /// Keys this bridge's edits in flight hold, from the `from`th on.
@@ -972,7 +1057,7 @@ impl Core {
     /// again, unless a later edit of ours still holds them. Where those
     /// differ from what it predicted, that is a rollback.
     fn replica_settle(&mut self, p: Predicted, error: Option<String>, origin: &str) {
-        let later = self.overlay_keys(0);
+        let later = self.held_keys();
         let shown = self.replica_doc();
         let mut fix = Vec::new();
         let mut keys = Vec::new();

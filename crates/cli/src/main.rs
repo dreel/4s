@@ -469,6 +469,14 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<JamCmd>,
     },
+    /// Preview mode (RFC 0015): `4s preview on`, then edits apply here but
+    /// are held (not sent to the jam, not journaled) until `4s preview
+    /// send` (one change, one undo step) or `4s preview cancel`. Plain
+    /// `4s preview` shows what is held and what conflicts.
+    Preview {
+        #[command(subcommand)]
+        cmd: Option<PreviewCmd>,
+    },
     /// Sample files by content (RFC 0014): `4s blob get <hash> -o kick.wav`
     /// fetches one from this daemon (its blob cache, or a sample a pad
     /// plays), checks its SHA-256, and writes it here.
@@ -842,6 +850,21 @@ enum Level {
     Off,
     On,
     Accent,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum PreviewCmd {
+    /// Enter preview mode.
+    On,
+    /// What is held, and which held keys others changed meanwhile.
+    Status,
+    /// Send every held edit at once, and end preview.
+    Send,
+    /// Drop the held edits (show the shared state again), and end preview.
+    Cancel,
+    /// Set state keys as one change, all or nothing (what a send becomes):
+    /// `4s preview apply '{"param:bass.cutoff": 0.8}'`.
+    Apply { sets: String },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -2179,6 +2202,19 @@ fn plan(cmd: &Cmd) -> Result<Vec<Request>> {
             user: for_user.clone(),
         })],
         Cmd::Blob { cmd: BlobCmd::Get { hash, .. } } => vec![Request::BlobGet(BlobGetParams { hash: hash.clone(), offset: 0 })],
+        Cmd::Preview { cmd } => vec![match cmd {
+            None | Some(PreviewCmd::Status) => Request::PreviewStatus(e),
+            Some(PreviewCmd::On) => Request::PreviewBegin(e),
+            Some(PreviewCmd::Send) => Request::PreviewCommit(e),
+            Some(PreviewCmd::Cancel) => Request::PreviewCancel(e),
+            Some(PreviewCmd::Apply { sets }) => {
+                let map: serde_json::Map<String, Value> =
+                    serde_json::from_str(sets).map_err(|e| anyhow!("sets: a JSON object of keys and values: {e}"))?;
+                Request::PreviewApply(PreviewApplyParams {
+                    sets: map.into_iter().map(|(key, value)| PreviewSet { key, value }).collect(),
+                })
+            }
+        }],
         Cmd::Jam { cmd } => vec![match cmd {
             None => Request::ReplicaStatus(e),
             Some(JamCmd::Join { authority, force, authority_token }) => Request::ReplicaJoin(ReplicaJoinParams {
@@ -2805,6 +2841,25 @@ fn parse_ms(s: &str) -> Result<f64> {
     n.trim().parse::<f64>().map(|v| v * scale).map_err(|_| anyhow!("'{s}' is not a time (e.g. 40ms)"))
 }
 
+fn print_preview(i: &PreviewInfo) {
+    if !i.active {
+        println!("preview off");
+        return;
+    }
+    println!(
+        "preview on (by {}): {} held, {} conflicted",
+        i.user.as_deref().unwrap_or("?"),
+        i.held.len(),
+        i.conflicts.len()
+    );
+    for k in &i.held {
+        match i.conflicts.iter().find(|c| &c.key == k) {
+            Some(c) => println!("  {k}  CONFLICT: {} set it to {}", c.by.as_deref().unwrap_or("someone"), c.value),
+            None => println!("  {k}"),
+        }
+    }
+}
+
 fn print_jam(i: &ReplicaInfo) {
     match (i.role, &i.url) {
         (Role::Bridge, Some(url)) => println!(
@@ -3079,6 +3134,11 @@ fn present(cmd: &Cmd, results: &[Value], json: bool) -> Result<()> {
         }
         Cmd::Clock => print_clock(&serde_json::from_value(last)?),
         Cmd::Jam { .. } => print_jam(&serde_json::from_value(last)?),
+        Cmd::Preview { cmd: Some(PreviewCmd::Apply { .. }) } => {
+            let r: PreviewApplyResult = serde_json::from_value(last)?;
+            println!("applied ({} changed)", r.changed);
+        }
+        Cmd::Preview { .. } => print_preview(&serde_json::from_value(last)?),
         Cmd::Peers => {
             let r: PeersResult = serde_json::from_value(last)?;
             if let Some(a) = &r.authority {
@@ -3728,7 +3788,8 @@ mod tests {
             "metronome on", "render --record --input 0.5:C2",
             "midi models", "midi layout mpk --apply",
             "jam", "jam join ws://127.0.0.1:4440", "jam leave", "jam resync", "jam hold", "blob get 00", "jam follow --since 3",
-            "jam submit op1 state.get", "jam ping", "peers", "clock", "jam delay 40ms", "perf C3 --at 1.5", "perf 0.3 --param synth.cutoff",
+            "jam submit op1 state.get", "jam ping",
+            "preview", "preview on", "preview send", "preview cancel", "preview apply {}", "peers", "clock", "jam delay 40ms", "perf C3 --at 1.5", "perf 0.3 --param synth.cutoff",
         ];
         let mut covered: BTreeSet<&str> = commands.iter().flat_map(|c| methods_for(c)).collect();
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/fixtures/project-v2.json");
