@@ -742,7 +742,11 @@ open (`crates/daemon/src/core/replica.rs`):
 - **Confirmed state.** A bridge keeps the authority's replicated state
   apart (`confirmed`, with who set each key last); ops update it in
   full and the live state only for keys no edit of ours holds. Hashes
-  are of the confirmed state. An edit leaves the overlay when its op
+  are of the state shown with the keys our edits in flight hold put
+  back to their confirmed values (so anything else shown that the
+  authority does not have still mismatches and resyncs). The tempo is
+  never shown first: it moves the beat grid, which the authority times.
+  An edit leaves the overlay when its op
   arrives (by op id) or, if it made none, once the bridge reaches the seq
   the authority answered at; its keys then show the confirmed values
   unless a later edit of ours holds them. A refusal, or a confirmed value

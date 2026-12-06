@@ -127,6 +127,17 @@ assert took >= 0.16, took
 EOF
 check "and then it is everywhere" "agree at seq" agree a b c
 
+check "the tempo is not shown first (the authority times it): bob's set waits a round trip" "waited a round trip; shown first +0" py <<'EOF'
+before = js("b", "jam")["predicted"]
+t0 = time.time()
+run("b", "set", "transport.tempo", "121")
+took = time.time() - t0
+after = js("b", "jam")["predicted"]
+print("%s; shown first +%d" % ("waited a round trip" if took >= 0.16 else "only %.0f ms" % (took * 1000), after - before))
+EOF
+check "and it reaches everyone" "agree at seq" agree a b c
+s b set transport.tempo 120
+
 # ---- two bridges set one step ----------------------------------------------
 # cat sets it first; bob 60 ms later. The authority orders cat's, then
 # bob's, so bob's wins everywhere. On bob's bridge cat's op arrives while
