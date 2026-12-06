@@ -192,8 +192,11 @@ take() { # take <recorder> <player> <daemons...>: the recorded clip's notes
 rec, player = ds[0], ds[1]
 run(rec, "record", "--to", "synth", "--count-in", "0", "--quantize", "off")
 wait(lambda: clock(rec)["started"] is not None, 5)
-c = clock(player)
-start = c["started_authority"] if c["role"] == "bridge" else c["started"]
+# A bridge player starts a playout delay later, once the op is there: its
+# start on the authority clock is known only then.
+key = "started_authority" if clock(player)["role"] == "bridge" else "started"
+wait(lambda: clock(player)[key] is not None, 10)
+start = clock(player)[key]
 epoch = clock(rec)["epoch_unix"]
 # Notes at 0.3, 0.55, 0.8... s from the start, each 0.1 s long, played
 # when their time comes (the stamp is when the key went down).
