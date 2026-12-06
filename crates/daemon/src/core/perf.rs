@@ -723,6 +723,10 @@ impl Core {
     /// (its ops wait on the authority; a bridge keeps others' values for it
     /// out) and, for a player here, a `param` event to the others.
     pub(super) fn perf_param(&mut self, path: &str, value: f64) {
+        // A held edit in preview (RFC 0015) is not played to the others.
+        if self.preview_editing() {
+            return;
+        }
         let player = self.perf.src.is_some() && !self.perf.applying;
         if path == "transport.tempo" || !self.perf_moves_shared() || !(player || self.perf.applying) {
             return;
@@ -853,6 +857,9 @@ impl Core {
                     tracing::warn!("jam: {user}'s move of {}: {}", d.path, e.message);
                 }
             }
+            // A key held in preview keeps the player's value (the op at the
+            // gesture's end flags it).
+            _ if self.preview_holds(&format!("param:{}", d.path)) => {}
             _ => {
                 if let Err(e) = self.set_param(&d.path, d.value, "jam") {
                     tracing::warn!("jam: a move of {}: {}", d.path, e.message);

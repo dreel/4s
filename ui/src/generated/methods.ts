@@ -79,6 +79,9 @@ import type { PatternSetParams } from "./PatternSetParams";
 import type { PeersResult } from "./PeersResult";
 import type { PerfEvent } from "./PerfEvent";
 import type { PerfEventResult } from "./PerfEventResult";
+import type { PreviewApplyParams } from "./PreviewApplyParams";
+import type { PreviewApplyResult } from "./PreviewApplyResult";
+import type { PreviewInfo } from "./PreviewInfo";
 import type { ProjectImportParams } from "./ProjectImportParams";
 import type { ProjectInfo } from "./ProjectInfo";
 import type { ProjectListResult } from "./ProjectListResult";
@@ -267,6 +270,11 @@ export interface Methods {
   "replica.submit": { params: ReplicaSubmitParams; result: ReplicaSubmitResult };
   "replica.ping": { params: ReplicaPingParams; result: Empty };
   "session.peers": { params: Empty; result: PeersResult };
+  "preview.begin": { params: Empty; result: PreviewInfo };
+  "preview.status": { params: Empty; result: PreviewInfo };
+  "preview.commit": { params: Empty; result: PreviewInfo };
+  "preview.cancel": { params: Empty; result: PreviewInfo };
+  "preview.apply": { params: PreviewApplyParams; result: PreviewApplyResult };
   "clock.ping": { params: ClockPingParams; result: ClockInfo };
   "jam.delay": { params: JamDelayParams; result: ReplicaInfo };
   "perf.event": { params: PerfEvent; result: PerfEventResult };
@@ -397,6 +405,11 @@ export const METHODS: MethodName[] = [
   "replica.submit",
   "replica.ping",
   "session.peers",
+  "preview.begin",
+  "preview.status",
+  "preview.commit",
+  "preview.cancel",
+  "preview.apply",
   "clock.ping",
   "jam.delay",
   "perf.event",

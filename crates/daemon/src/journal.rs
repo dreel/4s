@@ -75,6 +75,11 @@ pub fn label(method: &str, params: &Value, changes: &[Change]) -> String {
         methods.dedup();
         return format!("batch: {}", methods.join(", "));
     }
+    // A preview sent (RFC 0015) reads as how much it changed.
+    if method == "preview.apply" {
+        let n = changes.len();
+        return format!("preview ({n} change{})", if n == 1 { "" } else { "s" });
+    }
     let mut parts = vec![method.to_string()];
     for k in ["type", "path", "id", "source", "instrument", "voice", "step", "n"] {
         match params.get(k) {

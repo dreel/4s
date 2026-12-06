@@ -2,6 +2,7 @@
 //! into the typed `Request` enum from `fours-protocol` and dispatched to the
 //! core. Events are pushed as `event` notifications to subscribed connections.
 
+use crate::core::preview::PreviewRoute;
 use crate::core::replica::Route;
 use crate::core::{RpcError, Shared, error_json};
 use crate::link::Jam;
@@ -293,13 +294,26 @@ async fn handle_text(
             let c = core.lock().unwrap();
             Ok(serde_json::to_value(PeersResult { authority: Some(daemon.info.url.clone()), peers: daemon.jam.peers(&c) }).unwrap())
         }
+        // A bridge's preview send (RFC 0015) waits for its op.
+        Request::PreviewCommit(_) if core.lock().unwrap().role() == Role::Bridge => {
+            let client = format!("conn:{}", conn.id);
+            let user = conn.user.clone().unwrap_or_else(|| core.lock().unwrap().host_user().to_string());
+            conn.forwarded = true;
+            bridge_preview_commit(core, daemon, &client, &conn.name, &user, conn.seat.clone()).await
+        }
         other => {
             // Holder key: the connection id alone, which a renaming
             // `session.hello` cannot change.
             let client = format!("conn:{}", conn.id);
             let route = {
                 let c = core.lock().unwrap();
-                if c.role() == Role::Bridge { c.bridge_route(&other, &client) } else { Route::Local }
+                match c.preview_route(&other, &client) {
+                    // Held here (`Core::handle`), or refused while previewing.
+                    PreviewRoute::Hold => Route::Local,
+                    PreviewRoute::Refuse(why) => Route::Refuse(why),
+                    PreviewRoute::Pass if c.role() == Role::Bridge => c.bridge_route(&other, &client),
+                    PreviewRoute::Pass => Route::Local,
+                }
             };
             match route {
                 Route::Local => core.lock().unwrap().handle(other, &conn.name, &client, conn.user.as_deref()),
@@ -328,6 +342,34 @@ async fn handle_text(
         }
     };
     (reply(result), shutdown)
+}
+
+/// A bridge's preview send (RFC 0015): every held edit goes to the
+/// authority as one `preview.apply`, answered once its op is here; then
+/// preview ends (the held keys show the shared values, which are the sent
+/// ones). Refused: the preview stays as it was.
+async fn bridge_preview_commit(
+    core: &Shared,
+    daemon: &Daemon,
+    client: &str,
+    origin: &str,
+    user: &str,
+    seat: Option<String>,
+) -> Result<Value, RpcError> {
+    let sets = core.lock().unwrap().preview_sending(true)?;
+    if sets.is_empty() {
+        return core.lock().unwrap().preview_end(origin).map(|i| serde_json::to_value(i).unwrap());
+    }
+    let request = serde_json::to_value(Request::PreviewApply(PreviewApplyParams { sets })).unwrap();
+    let sent = daemon.jam.forward(request, client, origin, user, seat).await;
+    let mut c = core.lock().unwrap();
+    match sent {
+        Ok(_) => c.preview_end(origin).map(|i| serde_json::to_value(i).unwrap()),
+        Err(e) => {
+            let _ = c.preview_sending(false);
+            Err(e)
+        }
+    }
 }
 
 /// A sampler load on a bridge (RFC 0014 phase 5): the file is here (a path

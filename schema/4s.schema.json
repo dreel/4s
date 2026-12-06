@@ -1257,6 +1257,23 @@
               "rollback"
             ],
             "type": "object"
+          },
+          {
+            "description": "Preview mode (RFC 0015) began, held another key, saw a conflict,\nor ended.",
+            "properties": {
+              "info": {
+                "$ref": "#/$defs/PreviewInfo"
+              },
+              "type": {
+                "const": "preview",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "info"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2053,6 +2070,71 @@
           "clip",
           "start",
           "length"
+        ],
+        "type": "object"
+      },
+      "PreviewConflict": {
+        "description": "A held key someone else changed meanwhile: who, and the shared value\nnow (what a cancel would show; a send replaces it).",
+        "properties": {
+          "by": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "value": true
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
+      "PreviewInfo": {
+        "description": "Preview mode (RFC 0015): the edits this daemon holds back from the\nothers until they are sent.",
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "conflicts": {
+            "default": [],
+            "description": "Held keys whose shared value changed since they were held.",
+            "items": {
+              "$ref": "#/$defs/PreviewConflict"
+            },
+            "type": "array"
+          },
+          "held": {
+            "default": [],
+            "description": "The state keys held: edited here, not sent.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since": {
+            "default": null,
+            "description": "When it began (Unix seconds), and who began it.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "user": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "active"
         ],
         "type": "object"
       },
@@ -3431,7 +3513,7 @@
     "type": "object"
   },
   "project_format_version": 9,
-  "protocol_version": 18,
+  "protocol_version": 19,
   "read_only_methods": [
     "session.hello",
     "state.get",
@@ -3477,6 +3559,10 @@
     "replica.submit",
     "replica.ping",
     "session.peers",
+    "preview.begin",
+    "preview.status",
+    "preview.commit",
+    "preview.cancel",
     "clock.ping"
   ],
   "request": {
@@ -5393,6 +5479,34 @@
           "clip",
           "start",
           "length"
+        ],
+        "type": "object"
+      },
+      "PreviewApplyParams": {
+        "properties": {
+          "sets": {
+            "items": {
+              "$ref": "#/$defs/PreviewSet"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sets"
+        ],
+        "type": "object"
+      },
+      "PreviewSet": {
+        "description": "A state key and the value to give it (`null`: absent, or the default).",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": true
+        },
+        "required": [
+          "key",
+          "value"
         ],
         "type": "object"
       },
@@ -9184,6 +9298,91 @@
           },
           "params": {
             "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Preview mode (RFC 0015): this daemon's clients' edits apply here\nbut are held, not sent or journaled, until `preview.commit`.",
+        "properties": {
+          "method": {
+            "const": "preview.begin",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "What preview holds, and which held keys others changed meanwhile.",
+        "properties": {
+          "method": {
+            "const": "preview.status",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Send every held edit as one `preview.apply` (one change, one undo\nstep), then end preview. Refused as a whole if a key no longer\napplies; preview then stays as it was.",
+        "properties": {
+          "method": {
+            "const": "preview.commit",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Drop the held edits (show the shared values again) and end preview.",
+        "properties": {
+          "method": {
+            "const": "preview.cancel",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Empty"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set state keys as one change and one undo step, all or nothing:\nwhat a preview's send becomes (and what the journal records).",
+        "properties": {
+          "method": {
+            "const": "preview.apply",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/PreviewApplyParams"
           }
         },
         "required": [
