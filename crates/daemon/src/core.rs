@@ -329,8 +329,15 @@ impl Core {
 
     /// Start a history segment at the current state (see `journal.export`).
     fn start_segment(&mut self) {
+        let base = self.with_shared(|c| c.to_project_file());
+        self.start_segment_at(base);
+    }
+
+    /// Start a history segment at `base`, the shared state (a snapshot
+    /// just loaded, before a preview's held values show again).
+    fn start_segment_at(&mut self, base: ProjectFile) {
         self.segment_seq = self.journal.seq();
-        self.segment_base = self.with_shared(|c| c.to_project_file());
+        self.segment_base = base;
         self.journal.push_segment(&self.segment_base, unix_time());
     }
 

@@ -691,7 +691,11 @@ impl Core {
         for u in self.history.clear() {
             self.emit_history(&u, origin);
         }
-        self.start_segment();
+        // The state is the snapshot's here: a preview's held values show
+        // again below (`with_shared` would put its old shared values and
+        // its held ones over the new state).
+        let base = self.to_project_file();
+        self.start_segment_at(base);
         self.project = ProjectInfo { path: None, dirty: false };
         let info = self.project.clone();
         self.emit(origin, Event::Project { info });

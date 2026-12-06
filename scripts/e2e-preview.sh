@@ -170,6 +170,17 @@ check "others' edits to keys he does not hold arrive as usual" "bob has ann's vo
 run("a", "set", "mixer.1.volume", "0.6")
 print("bob has ann's volume" if until(lambda: get("b", "mixer.1.volume") == 0.6) else "NOT ARRIVED")
 EOF
+# A fresh snapshot of the same project (a resync) while bob previews:
+# he keeps what he holds, flagged as before, and the jam still agrees.
+check "a resync while bob previews: he still holds pan and snare, pan 0.25, flagged" "held as before, pan 0.25, conflict" py <<'EOF'
+before = sorted(js("b", "preview")["held"], key=json.dumps)
+n = js("b", "jam")["resyncs"]
+run("b", "jam", "resync")
+assert until(lambda: js("b", "jam")["resyncs"] > n), "no resync"
+p = js("b", "preview")
+print("held %s, pan %s, %s" % ("as before" if sorted(p["held"], key=json.dumps) == before else "%s, was %s" % (p["held"], before), get("b", "mixer.1.pan"), "conflict" if any("pan" in c["key"] for c in p["conflicts"]) else "NO CONFLICT %s" % p["conflicts"]))
+EOF
+check "and the jam agrees after it" "agree at seq" agree a b c
 check "notes stay live in preview: bob's held key is down on the authority" "held: bob/keys 48" py <<'EOF'
 run("b", "perf", "C3", "--instrument", "synth", "--device", "keys")
 until(lambda: js("a", "clock")["held"], 10)

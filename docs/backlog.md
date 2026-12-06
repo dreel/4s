@@ -111,6 +111,16 @@ tracker exists (AGENTS.md, "Log what you notice but don't do").
 
 ## Follow-ups
 
+- (2026-12-06, #79 gate review, left for later) (1) `preview.begin`,
+  `commit`, and `cancel` are in `read_only()` to skip journaling, and
+  `read_only_methods` is exported; a separate predicate would keep
+  "cannot change state" true. (2) `preview.apply` takes a `clip:` key set
+  to `null`, which removes the clip: refuse it or document it. (3)
+  `routed` in `server.rs` carries a handled result through `Err`; a small
+  enum would read plainly. (4) `scripts/e2e-preview.sh` has no MIDI-input
+  cases (a mapped CC held, MIDI learn refused, a Block launch live);
+  `virtual_block` could cover them. (5) The RFC 0015 leftovers entry
+  below is one long paragraph; split it into a list.
 - (2026-12-05, RFC 0014 phase 1) determinism: some instrument state still
   carries history from earlier notes, so a replica that joins late can
   differ until its voices start fresh: 808 hat and cowbell oscillator
