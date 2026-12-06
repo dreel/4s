@@ -65,8 +65,11 @@ a = clock("a")["epoch_unix"]
 out = []
 for d in ds[1:]:
     c = clock(d)
+    if c["offset_ms"] is None:
+        out.append(f"{d} OVER (no estimate yet)")
+        continue
     err = abs(c["offset_ms"] - (c["epoch_unix"] - a) * 1000)
-    out.append(f"{d} {err:.3f} ms" + (" ok" if err < 1 else " OVER"))
+    out.append(f"{d} " + ("ok" if err < 1 else "OVER") + f" ({err:.3f} ms)")
 print(", ".join(out))
 ' "$@"
 }
@@ -90,12 +93,12 @@ print(("same" if spread < 1 else "differ") + f" within {spread:.3f} ms of the au
 in_phase() {
   py '
 time.sleep(2.5)
+wait(lambda: all(clock(d)["phase_ms"] is not None for d in ds), 10)
 out = []
 for d in ds:
-    c = clock(d)
-    p = c["phase_ms"]
-    out.append(f"{d} {p:+.3f} ms" + (" ok" if p is not None and abs(p) < 1 else " OFF"))
-print(", ".join(out))
+    p = clock(d)["phase_ms"]
+    out.append(f"{d} OFF (none yet)" if p is None else f"{d} " + ("ok" if abs(p) < 1 else "OFF") + f" ({p:+.3f} ms)")
+print(", ".join(out) + (": all ok" if all(" ok " in o for o in out) else ": OFF"))
 ' "$@"
 }
 
@@ -104,8 +107,25 @@ URL=$(python3 -c "import json; print(json.load(open('$TMP/a/4sd.json'))['url'])"
 start b --join "$URL"
 start c --join "$URL" --sim-network 30,1,0
 
-check "each bridge estimates the authority's clock within 1 ms" "b " offset_errors a b c
-check "(both of them, the slow link too)" "ok, c" offset_errors a b c
+check "each bridge estimates the authority's clock within 1 ms" "b ok" offset_errors a b c
+check "(both of them, the slow link too)" "c ok" offset_errors a b c
+# A stall moves a clock later at once (the engine catches up on the
+# samples it missed): bob's bridge stopped for 300 ms keeps its estimate,
+# its exchanges from before the stall put on its clock as it is now.
+check "a bridge stalled for 300 ms still estimates the clock within 1 ms" "b ok" py '
+pid = json.load(open(f"{tmp}/b/4sd.json"))["pid"]
+before = clock("b")["shift"]
+sig = __import__("signal")
+os.kill(pid, sig.SIGSTOP); time.sleep(0.3); os.kill(pid, sig.SIGCONT)
+wait(lambda: clock("b")["shift"] > before + 0.2, 10)
+n = clock("b")["exchanges"]
+wait(lambda: clock("b")["exchanges"] > n, 10)
+a = clock("a")["epoch_unix"]
+c = clock("b")
+err = abs(c["offset_ms"] - (c["epoch_unix"] - a) * 1000)
+moved = (c["shift"] - before) * 1000
+print("b " + ("ok" if err < 1 else "OVER") + f" ({err:.3f} ms; its clock moved {moved:.0f} ms)")
+' a b
 s a device add lfo
 s a set lfo.1.sync 0
 sleep 0.5 # the engine reports the LFO's anchor
@@ -118,17 +138,16 @@ check "and every bridge has it" "delay 60 ms" on c jam delay
 
 s b play
 check "play starts on the same sample everywhere" "same within" same_start a b c
-check "the bridges keep the authority's beat" "b" in_phase b c
-check "(both)" " ok, c" in_phase b c
+check "the bridges keep the authority's beat" "all ok" in_phase b c
 check "nobody had to jump" "jumps 0" on c clock
 s a tempo 133
-check "a tempo change lands on the same bar line" " ok, c" in_phase b c
+check "a tempo change lands on the same bar line" "all ok" in_phase b c
 SINCE=$(last_start) && s c play
 check "a restart while playing starts together again" "same within" same_start a b c
 sleep 2 # into the bar after the restart
 s c daemon stop --force
 start c --join "$URL" --sim-network 30,1,0
-check "a bridge that joins while playing jumps onto the beat" "c " in_phase c
+check "a bridge that joins while playing jumps onto the beat" "all ok" in_phase c
 check "on one of the authority's bar lines" "after the start" py '
 wait(lambda: clock("c")["started"] is not None and clock("c")["relocations"] > 0, 15)
 bar = 4 * 60 / 133
@@ -140,9 +159,11 @@ print(f"bar line {round(k)} after the start (off by {abs(k - round(k)) * bar * 1
 # latency in it), and the timed changes that reached each bridge late.
 song_zero() {
   py '
-wait(lambda: all(clock(d)["song_zero"] is not None for d in ds), 5)
+wait(lambda: all(clock(d)["song_zero"] is not None for d in ds), 10)
 cs = {d: clock(d) for d in ds}
 z = {d: cs[d]["song_zero"] for d in ds}
+if any(v is None for v in z.values()):
+    print("apart: no song position yet on", [d for d in ds if z[d] is None]); sys.exit()
 spread = max(abs(z[d] - z["a"]) for d in ds) * 1000
 late = ", ".join("%s %d" % (d, cs[d]["late_changes"]) for d in ds[1:])
 print(("together" if spread < 1 else "apart") + f" within {spread:.3f} ms", {d: round((z[d] - z["a"]) * 1000, 3) for d in ds}, f"(late changes: {late})")
